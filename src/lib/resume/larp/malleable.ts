@@ -20,6 +20,8 @@ export interface SynthesizeMalleableOptions {
   keywordWeights?: Map<string, number>;
   defaultPicksByCompanyKey?: Record<string, string>;
   extraBulletTargets?: string[];
+  /** When true, only Work Experience roles are eligible for malleable 1-line bullets (never Projects). */
+  experienceOnly?: boolean;
 }
 
 function primaryContextFromTags(tags: Context[]): Context {
@@ -57,7 +59,8 @@ export function autoTagResumeContainers(resume: MasterResume): MasterResume {
  * can view and choose LARP proposals across multiple distinct experiences.
  */
 export function selectEligibleContainersForMalleableLines(
-  resume: MasterResume
+  resume: MasterResume,
+  experienceOnly = false
 ): ContainerCandidate[] {
   const candidates: ContainerCandidate[] = [];
 
@@ -89,30 +92,32 @@ export function selectEligibleContainersForMalleableLines(
     });
   });
 
-  for (const proj of resume.projects) {
-    const bulletsText = proj.bullets.map((b) => plainText(b.text)).join(" ");
-    const tags =
-      proj.tags && proj.tags.length > 0
-        ? proj.tags
-        : inferDomainTags(`${proj.name} ${bulletsText}`, proj.techStack);
-    const domain = primaryContextFromTags(tags);
+  if (!experienceOnly) {
+    for (const proj of resume.projects) {
+      const bulletsText = proj.bullets.map((b) => plainText(b.text)).join(" ");
+      const tags =
+        proj.tags && proj.tags.length > 0
+          ? proj.tags
+          : inferDomainTags(`${proj.name} ${bulletsText}`, proj.techStack);
+      const domain = primaryContextFromTags(tags);
 
-    let baseScore = 80;
-    if (proj.techStack.length > 0) baseScore += 6;
+      let baseScore = 80;
+      if (proj.techStack.length > 0) baseScore += 6;
 
-    candidates.push({
-      id: proj.id,
-      title: `${proj.name} (Project)`,
-      kind: "project",
-      companyOrProjectName: proj.name,
-      roleOrProjectType: "Project",
-      existingBullets: proj.bullets.map((b) => plainText(b.text)),
-      techSignals: proj.techStack.slice(0, 8),
-      roleSummary: `${proj.name} (${proj.techStack.slice(0, 4).join(", ")})`,
-      tags,
-      domain,
-      score: baseScore,
-    });
+      candidates.push({
+        id: proj.id,
+        title: `${proj.name} (Project)`,
+        kind: "project",
+        companyOrProjectName: proj.name,
+        roleOrProjectType: "Project",
+        existingBullets: proj.bullets.map((b) => plainText(b.text)),
+        techSignals: proj.techStack.slice(0, 8),
+        roleSummary: `${proj.name} (${proj.techStack.slice(0, 4).join(", ")})`,
+        tags,
+        domain,
+        score: baseScore,
+      });
+    }
   }
 
   candidates.sort((a, b) => b.score - a.score);
@@ -554,9 +559,10 @@ function scoreContainersAgainstJd(
   resume: MasterResume,
   tiers: LarpTierClassification,
   jobDescription = "",
-  keywordWeights?: Map<string, number>
+  keywordWeights?: Map<string, number>,
+  experienceOnly = false
 ): (ContainerCandidate & { jdRelevance: number; matchedDomains: number })[] {
-  const baseContainers = selectEligibleContainersForMalleableLines(resume);
+  const baseContainers = selectEligibleContainersForMalleableLines(resume, experienceOnly);
   const jdText = `${jobDescription} ${tiers.matched.join(" ")} ${tiers.tier_1_framing.join(
     " "
   )} ${tiers.tier_0_workflow.join(" ")}`;
@@ -635,7 +641,8 @@ export function synthesizeMalleableOneLineBullets(
       resume,
       tiers,
       options.jobDescription,
-      options.keywordWeights
+      options.keywordWeights,
+      Boolean(options.experienceOnly)
     );
     if (ranked.length === 0) return [];
 
@@ -789,7 +796,10 @@ export function synthesizeMalleableOneLineBullets(
     return results;
   }
 
-  const allContainers = selectEligibleContainersForMalleableLines(resume);
+  const allContainers = selectEligibleContainersForMalleableLines(
+    resume,
+    Boolean(options?.experienceOnly)
+  );
   if (allContainers.length === 0) return [];
 
   const tier1 = tiers.tier_1_framing;

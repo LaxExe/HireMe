@@ -47,12 +47,14 @@ import {
   apiCompleter,
   applyLarpMutationsToResume,
   applySelectedSkillsToResumeCategories,
+  computeCoverageBeforeAfter,
   evaluateBelievabilityAndRecommend,
   exportLedgerToCsv,
   exportLedgerToJson,
   formatScoreBreakdownSummary,
   getAvailableSkillCandidates,
   logLarpUserActionEvent,
+  recommendProjectsForJd,
   registerCustomCatalogTerm,
   runLarpAlignmentPipeline,
   runLarpAlignmentPipelineAsync,
@@ -80,13 +82,30 @@ import {
   type PreloadedResumeTemplate,
 } from "@/lib/resume/preloadedTemplates";
 import {
-  compileResumePdfBlobUrl,
+  compileResumePdfWithMeta,
   downloadResumePdf,
   downloadResumeTex,
 } from "@/lib/resume/exportPdf";
+import { measureProjectSpaceBudget } from "@/lib/resume/layoutMeasure";
+import {
+  emptyProjectBank,
+  getSelectionEntriesFromMasterResume,
+  materializeProjectSelection,
+  saveProjectBank,
+  seedProjectBankFromResumes,
+  subscribeProjectBank,
+} from "@/lib/resume/projectBank";
 import { reconstructLatexResume } from "@/lib/resume/latex";
 import { knownTools, parseMarkup, plainText, uid } from "@/lib/resume/utils";
-import { hasResumeSection, type MasterResume, type Job, type Project } from "@/lib/resume/types";
+import {
+  hasResumeSection,
+  type MasterResume,
+  type Job,
+  type Project,
+  type ProjectBankStoreData,
+  type ProjectPreset,
+  type ProjectSelectionEntry,
+} from "@/lib/resume/types";
 import CalibrationBar from "@/components/resume/CalibrationBar";
 import { CalibrationProvider } from "@/context/CalibrationContext";
 import { ContactSection, EducationSection } from "@/components/resume/ContactAndEducation";
@@ -95,6 +114,10 @@ import ExperienceSection from "@/components/resume/ExperienceSection";
 import ProjectsSection from "@/components/resume/ProjectsSection";
 import AwardsSection from "@/components/resume/AwardsSection";
 import DefaultPicksBar from "@/components/resume/DefaultPicksBar";
+import ProjectBankModeToggle, {
+  useProjectBankMode,
+} from "@/components/resume/ProjectBankModeToggle";
+import ProjectPickerPanel from "@/components/resume/ProjectPickerPanel";
 import {
   applyDefaultPickToPreviewItem,
   buildCompanyDefaultPicksMap,
@@ -140,6 +163,10 @@ export default function PreviewPage() {
   const [recoverableJobs, setRecoverableJobs] = useState<RecoverablePreviewJob[]>([]);
   const [restoringCloudJobs, setRestoringCloudJobs] = useState(false);
   const [recoveryDismissed, setRecoveryDismissed] = useState(false);
+  const { projectBankEnabled, setProjectBankEnabled } = useProjectBankMode(user?.uid);
+  const [projectBank, setProjectBank] = useState<ProjectBankStoreData>(emptyProjectBank);
+  const [projectBankLoaded, setProjectBankLoaded] = useState(false);
+  const [compiledPageCountBySlot, setCompiledPageCountBySlot] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (!loading && !user) {
@@ -161,12 +188,43 @@ export default function PreviewPage() {
     const unsubTemplates = subscribePreloadedTemplates(user.uid, (templates) => {
       setPreloadedTemplates(templates);
     });
+    const unsubBank = subscribeProjectBank(user.uid, (nextBank) => {
+      setProjectBank(nextBank);
+      setProjectBankLoaded(true);
+    });
     return () => {
       unsubscribe();
       unsubAgents();
       unsubTemplates();
+      unsubBank();
     };
   }, [user]);
+
+  useEffect(() => {
+    if (!user || !projectBankLoaded || !projectBankEnabled) return;
+    if (projectBank.projects.length > 0) return;
+    let cancelled = false;
+    void loadMasterResumes(user.uid).then((collection) => {
+      if (cancelled) return;
+      const sourceResumes =
+        collection.resumes.length > 0
+          ? collection.resumes
+          : queue.map((q) => q.baseResume).filter(Boolean);
+      if (sourceResumes.length === 0) return;
+      const seeded = seedProjectBankFromResumes(
+        projectBank,
+        sourceResumes,
+        collection.activeResumeId
+      );
+      if (seeded.seeded) {
+        setProjectBank(seeded.bank);
+        saveProjectBank(user.uid, seeded.bank);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, projectBankLoaded, projectBankEnabled, projectBank, queue]);
 
   useEffect(() => {
     if (!user) return;
@@ -188,10 +246,89 @@ export default function PreviewPage() {
 
   const activeItem = queue.find((item) => item.id === selectedId) ?? queue[0] ?? null;
 
+  const activeProjectRecommendation = useMemo(() => {
+    if (!projectBankEnabled || !activeItem || projectBank.projects.length === 0) return undefined;
+    if (activeItem.larpRun?.projectRecommendation) {
+      return activeItem.larpRun.projectRecommendation;
+    }
+    if (!activeItem.jobDescription) return undefined;
+    return recommendProjectsForJd(
+      activeItem.jobDescription,
+      activeItem.baseResume,
+      projectBank.projects
+    );
+  }, [projectBankEnabled, activeItem, projectBank.projects]);
+
+  const activeSelectedProjectEntries = useMemo<ProjectSelectionEntry[]>(() => {
+    if (!projectBankEnabled || !activeItem || projectBank.projects.length === 0) return [];
+    if (activeItem.selectedProjects !== undefined) {
+      return activeItem.selectedProjects;
+    }
+    if (activeProjectRecommendation) {
+      return activeProjectRecommendation.recommendedEntries;
+    }
+    return getSelectionEntriesFromMasterResume(activeItem.baseResume, projectBank);
+  }, [projectBankEnabled, activeItem, projectBank, activeProjectRecommendation]);
+
+  const activeMaterializedProjects = useMemo<Project[] | undefined>(() => {
+    if (!projectBankEnabled || !activeItem || projectBank.projects.length === 0) return undefined;
+    return materializeProjectSelection(projectBank, activeSelectedProjectEntries);
+  }, [projectBankEnabled, activeItem, projectBank, activeSelectedProjectEntries]);
+
+  const activeBaseWithoutMalleable = useMemo<MasterResume | null>(() => {
+    if (!activeItem?.baseResume) return null;
+    return applyLarpMutationsToResume(
+      activeItem.baseResume,
+      activeItem.larpRun,
+      new Set(activeItem.acceptedBulletIds),
+      activeItem.selectedSkillNames.length > 0,
+      new Set<string>(),
+      activeItem.selectedMalleableOptionBySlotId,
+      activeItem.selectedSkillNames,
+      activeItem.customSkillCategoryByName,
+      activeMaterializedProjects
+    );
+  }, [activeItem, activeMaterializedProjects]);
+
+  const activeLayoutBudget = useMemo(() => {
+    if (!projectBankEnabled || !activeItem || !activeBaseWithoutMalleable) return null;
+    return measureProjectSpaceBudget(activeBaseWithoutMalleable, {
+      selectedProjects: activeMaterializedProjects ?? activeItem.baseResume.projects,
+      activeMalleableLines: activeItem.acceptedMalleableIds.length,
+    });
+  }, [projectBankEnabled, activeItem, activeBaseWithoutMalleable, activeMaterializedProjects]);
+
   const matchResult = useMemo<KeywordMatchResult | null>(() => {
     if (!activeItem?.jobDescription || !activeItem?.baseResume) return null;
-    return matchJobDescriptionWithResume(activeItem.jobDescription, activeItem.baseResume);
-  }, [activeItem?.jobDescription, activeItem?.baseResume]);
+    const evalResume =
+      projectBankEnabled && activeMaterializedProjects !== undefined
+        ? { ...activeItem.baseResume, projects: activeMaterializedProjects }
+        : activeItem.baseResume;
+    return matchJobDescriptionWithResume(activeItem.jobDescription, evalResume);
+  }, [activeItem?.jobDescription, activeItem?.baseResume, projectBankEnabled, activeMaterializedProjects]);
+
+  const liveCoverage = useMemo(() => {
+    if (!activeItem) return null;
+    if (!projectBankEnabled || activeMaterializedProjects === undefined) {
+      return activeItem.larpRun.coverage ?? null;
+    }
+    const beforeResume: MasterResume = {
+      ...activeItem.baseResume,
+      projects: activeMaterializedProjects,
+    };
+    const afterResume = applyLarpMutationsToResume(
+      activeItem.baseResume,
+      activeItem.larpRun,
+      new Set(activeItem.acceptedBulletIds),
+      activeItem.selectedSkillNames.length > 0,
+      new Set(activeItem.acceptedMalleableIds),
+      activeItem.selectedMalleableOptionBySlotId,
+      activeItem.selectedSkillNames,
+      activeItem.customSkillCategoryByName,
+      activeMaterializedProjects
+    );
+    return computeCoverageBeforeAfter(activeItem.jobDescription, beforeResume, afterResume);
+  }, [activeItem, projectBankEnabled, activeMaterializedProjects]);
 
   const minimumQualifications = useMemo<MinimumQualificationsResult | null>(() => {
     if (!activeItem?.jobDescription) return null;
@@ -243,12 +380,33 @@ export default function PreviewPage() {
         | "selectedSkillNames"
         | "customSkillCategoryByName"
         | "pushedToAgentsAt"
+        | "projectBankEnabled"
+        | "selectedProjects"
+        | "activeProjectPresetId"
       >
     >
   ) => {
     if (!activeItem || !user) return;
     const nextQueue = updatePreviewQueueItem(user.uid, activeItem.id, patch, queue);
     setQueue(nextQueue);
+  };
+
+  const invalidateSlotVisualization = (slotId: string) => {
+    setVisualizedUrlBySlot((prev) => {
+      if (prev[slotId]) {
+        URL.revokeObjectURL(prev[slotId]);
+        const next = { ...prev };
+        delete next[slotId];
+        return next;
+      }
+      return prev;
+    });
+    setCompiledPageCountBySlot((prev) => {
+      if (!(slotId in prev)) return prev;
+      const next = { ...prev };
+      delete next[slotId];
+      return next;
+    });
   };
 
   const handleToggleSingleMalleable = (id: string) => {
@@ -523,6 +681,7 @@ export default function PreviewPage() {
       jdId: activeItem.larpRun.runMetadata?.jdId ?? activeItem.id,
     });
     updateActiveItem({ acceptedMalleableIds: Array.from(set) });
+    invalidateSlotVisualization(activeItem.id);
   };
 
   const handleSelectMalleableOption = (slotId: string, optionId: string) => {
@@ -627,6 +786,8 @@ export default function PreviewPage() {
         mode: "framing",
         focusedRecommendations: true,
         defaultPicksByCompanyKey: defaultPicksMap,
+        projectBankMode: projectBankEnabled,
+        projectBank: projectBankEnabled ? projectBank.projects : undefined,
       }
     );
 
@@ -656,6 +817,13 @@ export default function PreviewPage() {
       acceptedBulletIds: nextAcceptedBullets,
       acceptedMalleableIds: nextAcceptedMalleable,
       selectedMalleableOptionBySlotId: nextSelectedMalleableOpt,
+      ...(projectBankEnabled && freshRun.projectRecommendation
+        ? {
+            projectBankEnabled: true,
+            selectedProjects: freshRun.projectRecommendation.recommendedEntries,
+            activeProjectPresetId: "ai",
+          }
+        : {}),
     });
 
     runLarpAlignmentPipelineAsync(
@@ -670,6 +838,8 @@ export default function PreviewPage() {
         includeLlmMalleable: true,
         focusedRecommendations: true,
         defaultPicksByCompanyKey: defaultPicksMap,
+        projectBankMode: projectBankEnabled,
+        projectBank: projectBankEnabled ? projectBank.projects : undefined,
       }
     )
       .then((asyncRun) => {
@@ -697,6 +867,13 @@ export default function PreviewPage() {
           acceptedBulletIds: asyncAcceptedBullets,
           acceptedMalleableIds: asyncAcceptedMalleable,
           selectedMalleableOptionBySlotId: asyncSelectedOpt,
+          ...(projectBankEnabled && asyncRun.projectRecommendation
+            ? {
+                projectBankEnabled: true,
+                selectedProjects: asyncRun.projectRecommendation.recommendedEntries,
+                activeProjectPresetId: "ai",
+              }
+            : {}),
         });
       })
       .catch(() => {})
@@ -747,6 +924,8 @@ export default function PreviewPage() {
           mode: "framing",
           focusedRecommendations: true,
           defaultPicksByCompanyKey: defaultPicksMap,
+          projectBankMode: projectBankEnabled,
+          projectBank: projectBankEnabled ? projectBank.projects : undefined,
         });
 
         // 2. Re-analyze with LLM candidate proposer (strictLlmOnly so only LLM-verified rewrites are injected)
@@ -760,6 +939,8 @@ export default function PreviewPage() {
             focusedRecommendations: true,
             strictLlmOnly: true,
             defaultPicksByCompanyKey: defaultPicksMap,
+            projectBankMode: projectBankEnabled,
+            projectBank: projectBankEnabled ? projectBank.projects : undefined,
           });
           if (asyncRun) {
             finalRun = asyncRun;
@@ -801,12 +982,20 @@ export default function PreviewPage() {
           acceptedMalleableIds: nextAcceptedMalleable,
           selectedMalleableOptionBySlotId: nextSelectedMalleableOpt,
           selectedSkillNames: nextSkillNames,
+          ...(projectBankEnabled && finalRun.projectRecommendation
+            ? {
+                projectBankEnabled: true,
+                selectedProjects: finalRun.projectRecommendation.recommendedEntries,
+                activeProjectPresetId: "ai",
+              }
+            : {}),
         });
       }
 
       savePreviewQueue(user.uid, updatedQueue);
       setQueue(updatedQueue);
       setVisualizedUrlBySlot({});
+      setCompiledPageCountBySlot({});
       setPushedAgentBanner({
         slotId: "refresh-sync-banner",
         fileName: `${updatedQueue.length} ${updatedQueue.length === 1 ? "preview" : "previews"}`,
@@ -838,7 +1027,18 @@ export default function PreviewPage() {
     }
   };
 
+  const resolveMaterializedProjectsForSlot = (item: PreviewQueueItem): Project[] | undefined => {
+    if (!projectBankEnabled || projectBank.projects.length === 0) return undefined;
+    const entries =
+      item.selectedProjects !== undefined
+        ? item.selectedProjects
+        : item.larpRun?.projectRecommendation?.recommendedEntries ??
+          getSelectionEntriesFromMasterResume(item.baseResume, projectBank);
+    return materializeProjectSelection(projectBank, entries);
+  };
+
   const buildTailoredResumeForSlot = (item: PreviewQueueItem) => {
+    const resolvedProjects = resolveMaterializedProjectsForSlot(item);
     return applyLarpMutationsToResume(
       item.baseResume,
       item.larpRun,
@@ -847,8 +1047,37 @@ export default function PreviewPage() {
       new Set(item.acceptedMalleableIds),
       item.selectedMalleableOptionBySlotId,
       item.selectedSkillNames,
-      item.customSkillCategoryByName
+      item.customSkillCategoryByName,
+      resolvedProjects
     );
+  };
+
+  const handleSaveProjectPresetFromPreview = (
+    name: string,
+    entries: ProjectSelectionEntry[]
+  ) => {
+    if (!user) return;
+    const now = new Date().toISOString();
+    const newPreset: ProjectPreset = {
+      id: uid("pset"),
+      name,
+      entries: structuredClone(entries),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextBank: ProjectBankStoreData = {
+      ...projectBank,
+      presets: [...projectBank.presets, newPreset],
+      activePresetId: newPreset.id,
+      updatedAt: now,
+    };
+    setProjectBank(nextBank);
+    saveProjectBank(user.uid, nextBank);
+    updateActiveItem({
+      projectBankEnabled: true,
+      selectedProjects: entries,
+      activeProjectPresetId: newPreset.id,
+    });
   };
 
   const handleToggleSkillName = (skillName: string) => {
@@ -1055,11 +1284,14 @@ export default function PreviewPage() {
     try {
       const chosenTemplate = getSelectedPreloadedForSlot(item.id);
       let blobUrl: string | null = null;
+      let compiledPages: number | null = null;
       if (chosenTemplate) {
         blobUrl = await getPreloadedTemplatePdfBlobUrl(chosenTemplate);
       } else {
         const tailored = buildTailoredResumeForSlot(item);
-        blobUrl = await compileResumePdfBlobUrl(tailored);
+        const compiled = await compileResumePdfWithMeta(tailored);
+        blobUrl = compiled.blobUrl;
+        compiledPages = compiled.pageCount;
       }
       if (blobUrl) {
         setVisualizedUrlBySlot((prev) => {
@@ -1068,6 +1300,12 @@ export default function PreviewPage() {
           }
           return { ...prev, [item.id]: blobUrl! };
         });
+      }
+      if (compiledPages !== null) {
+        setCompiledPageCountBySlot((prev) => ({
+          ...prev,
+          [item.id]: compiledPages!,
+        }));
       }
     } finally {
       setVisualizingId(null);
@@ -1185,7 +1423,15 @@ export default function PreviewPage() {
             Select or customize proposed edits per queued role slot and visualize the compiled PDF on screen
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <ProjectBankModeToggle
+            enabled={projectBankEnabled}
+            onChange={(nextMode) => {
+              setProjectBankEnabled(nextMode);
+              setVisualizedUrlBySlot({});
+              setCompiledPageCountBySlot({});
+            }}
+          />
           <span className="font-mono text-[11px] text-neutral-500 bg-white border border-[#ebebeb] px-3 py-1 rounded-full">
             {queue.length} {queue.length === 1 ? "slot" : "slots"} in queue
           </span>
@@ -1974,17 +2220,17 @@ export default function PreviewPage() {
                   <div className="flex flex-wrap items-baseline justify-between gap-4">
                     <div className="flex items-baseline gap-3 flex-wrap">
                       <span className="text-2xl sm:text-3xl font-bold font-mono tracking-tight text-neutral-900">
-                        {activeItem.larpRun.coverage
-                          ? `${activeItem.larpRun.coverage.beforePercent}% → ${activeItem.larpRun.coverage.afterPercent}%`
+                        {liveCoverage
+                          ? `${liveCoverage.beforePercent}% → ${liveCoverage.afterPercent}%`
                           : `${matchResult.scorePercent}%`}
                       </span>
                       <span className="text-xs font-semibold text-neutral-800">
                         Keyword Coverage (Before → After)
                       </span>
-                      {activeItem.larpRun.coverage && (
+                      {liveCoverage && (
                         <span className="font-mono text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                          Weighted: {activeItem.larpRun.coverage.weightedBeforePercent}% →{" "}
-                          {activeItem.larpRun.coverage.weightedAfterPercent}%
+                          Weighted: {liveCoverage.weightedBeforePercent}% →{" "}
+                          {liveCoverage.weightedAfterPercent}%
                         </span>
                       )}
                       <span className="font-mono text-[11px] text-neutral-500">
@@ -2728,6 +2974,29 @@ export default function PreviewPage() {
                   )}
                 </div>
               )}
+
+              {/* 4. Project Bank & Case Selector (Project Bank Mode Only) */}
+              {projectBankEnabled && activeBaseWithoutMalleable && (
+                <ProjectPickerPanel
+                  bank={projectBank}
+                  baseResume={activeBaseWithoutMalleable}
+                  selectedEntries={activeSelectedProjectEntries}
+                  activePresetId={activeItem.activeProjectPresetId}
+                  recommendation={activeProjectRecommendation}
+                  activeMalleableLines={activeItem.acceptedMalleableIds.length}
+                  compiledPdfPageCount={compiledPageCountBySlot[activeItem.id] ?? null}
+                  onChangeSelection={(entries, presetId) => {
+                    updateActiveItem({
+                      projectBankEnabled: true,
+                      selectedProjects: entries,
+                      activeProjectPresetId: presetId,
+                    });
+                    invalidateSlotVisualization(activeItem.id);
+                  }}
+                  onSavePreset={handleSaveProjectPresetFromPreview}
+                  title="Projects & Cases"
+                />
+              )}
                 </>
               )}
 
@@ -2857,7 +3126,18 @@ export default function PreviewPage() {
               <span className="font-mono text-[11px] font-semibold text-neutral-800">
                 On-Screen PDF Visualizer · {activeItem.roleName || activeItem.title}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {((compiledPageCountBySlot[activeItem.id] ?? 1) > 1 ||
+                  (projectBankEnabled && activeLayoutBudget?.exceedsOnePage)) && (
+                  <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded">
+                    <AlertTriangle className="w-3 h-3 text-red-600" />
+                    <span>
+                      {(compiledPageCountBySlot[activeItem.id] ?? 1) > 1
+                        ? `Exceeds 1 page (${compiledPageCountBySlot[activeItem.id]} pages)`
+                        : `Exceeds 1 page (+${activeLayoutBudget?.overflowLinesCurrent}L)`}
+                    </span>
+                  </span>
+                )}
                 {visualizedUrlBySlot[activeItem.id] && (
                   <span className="font-mono text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
                     Live Rendered PDF (No Download Required)

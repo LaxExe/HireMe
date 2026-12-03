@@ -12,6 +12,7 @@ import type {
   MalleableSynthesizedBullet,
   MasterResume,
 } from "./types";
+import type { Project } from "../types";
 
 /**
  * Recalculates a `BulletMutationProposal` when the user manually edits its markup text in Operations or Preview.
@@ -89,9 +90,20 @@ export function applyLarpMutationsToResume(
   acceptedMalleableIds?: Set<string>,
   selectedMalleableOptionBySlotId?: Record<string, string>,
   selectedSkillNames?: string[],
-  customSkillCategoryByName?: Record<string, string>
+  customSkillCategoryByName?: Record<string, string>,
+  resolvedProjects?: Project[]
 ): MasterResume {
   const next: MasterResume = structuredClone(resume);
+  if (resolvedProjects !== undefined) {
+    next.projects = structuredClone(resolvedProjects);
+    if (next.projects.length > 0) {
+      if (next.sections && !next.sections.includes("projects")) {
+        next.sections = [...next.sections, "projects"];
+      }
+    } else if (next.sections) {
+      next.sections = next.sections.filter((s) => s !== "projects");
+    }
+  }
   if (selectedSkillNames !== undefined) {
     next.skills = applySelectedSkillsToResumeCategories(
       resume.skills,

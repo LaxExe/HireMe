@@ -228,6 +228,16 @@ export const apiCompleter: Completer = async (p) => {
 
 export const JUDGE_SYSTEM = `You rate resume bullet edits. For each candidate, rate 1-5 how much it reads like something the author originally wrote: 5 = seamless and natural, 1 = obviously bolted on or awkward. Judge wording only. Output JSON only: {"scores":[n,...]} in the same order as the candidates.`;
 
+export const PROJECT_PICKER_SYSTEM = `You are a technical hiring manager selecting and ranking the candidate's personal/engineering projects from their Project Bank for a specific job description.
+Each project has one or more Cases (different versions of the same project with different tech stacks, bullet counts, and line footprints). Each bullet is marked [M] (mandatory, always kept if project is selected) or [O] (optional/removable).
+Rules:
+1. Evaluate EVERY project in the provided bank against the job description's role, domain, and tech stack.
+2. Assign each project a relevance score from 0 to 100 (higher = stronger technical and domain match for this specific job).
+3. Pick the single best Case ID (bestCaseId) for each project that best aligns with the job description while respecting the available free line budget.
+4. Provide a concise 1-sentence rationale (under 110 chars) explaining why the project fits (or why it ranks lower) for this role.
+5. Only reference exact projectId and caseId values provided in the input. Never invent IDs or projects.
+Output JSON only: {"rankings":[{"projectId":"...","bestCaseId":"...","score":88,"rationale":"..."}]}`;
+
 export async function judge(
   complete: Completer,
   original: string,

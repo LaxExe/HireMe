@@ -16,7 +16,15 @@ import {
   emptyResume,
   hasResumeSection,
   type MasterResume,
+  type ProjectBankStoreData,
 } from "@/lib/resume/types";
+import {
+  emptyProjectBank,
+  mergeResumeProjectsIntoBank,
+  saveProjectBank,
+  seedProjectBankFromResumes,
+  subscribeProjectBank,
+} from "@/lib/resume/projectBank";
 import { downloadResumePdf, downloadResumeTex } from "@/lib/resume/exportPdf";
 import ResumeImporter from "@/components/resume/ResumeImporter";
 import ResumeTree from "@/components/resume/ResumeTree";
@@ -26,6 +34,10 @@ import { ContactSection, EducationSection } from "@/components/resume/ContactAnd
 import SkillsSection from "@/components/resume/SkillsSection";
 import ExperienceSection from "@/components/resume/ExperienceSection";
 import ProjectsSection from "@/components/resume/ProjectsSection";
+import ProjectBankSection from "@/components/resume/ProjectBankSection";
+import ProjectBankModeToggle, {
+  useProjectBankMode,
+} from "@/components/resume/ProjectBankModeToggle";
 import AwardsSection from "@/components/resume/AwardsSection";
 
 export default function ExperiencePage() {
@@ -42,10 +54,35 @@ export default function ExperiencePage() {
   const [renamingActive, setRenamingActive] = useState(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const skipSave = useRef(true);
+  const { projectBankEnabled, setProjectBankEnabled } = useProjectBankMode(user?.uid);
+  const [projectBank, setProjectBank] = useState<ProjectBankStoreData>(emptyProjectBank);
+  const [projectBankLoaded, setProjectBankLoaded] = useState(false);
 
   useEffect(() => {
     if (!loading && !user) router.push("/login");
   }, [user, loading, router]);
+
+  useEffect(() => {
+    if (!user) return;
+    const unsubBank = subscribeProjectBank(user.uid, (nextBank) => {
+      setProjectBank(nextBank);
+      setProjectBankLoaded(true);
+    });
+    return () => {
+      unsubBank();
+    };
+  }, [user]);
+
+  // Seed empty Shared Project Bank from existing Master Resumes the first time Project Bank mode is enabled
+  useEffect(() => {
+    if (!user || !ready || !projectBankLoaded || !projectBankEnabled) return;
+    if (projectBank.projects.length > 0 || resumes.length === 0) return;
+    const seeded = seedProjectBankFromResumes(projectBank, resumes, activeResumeId);
+    if (seeded.seeded) {
+      setProjectBank(seeded.bank);
+      saveProjectBank(user.uid, seeded.bank);
+    }
+  }, [user, ready, projectBankLoaded, projectBankEnabled, projectBank, resumes, activeResumeId]);
 
   // Load and subscribe to live master resume collection changes across devices
   useEffect(() => {
@@ -211,9 +248,20 @@ export default function ExperiencePage() {
       activeResume?.name?.trim() ||
       `Master Resume ${Math.max(1, resumes.length)}`;
 
+    let finalProjects = parsed.projects;
+    if ((projectBankEnabled || projectBank.projects.length > 0) && parsed.projects.length > 0) {
+      const mergedBank = mergeResumeProjectsIntoBank(projectBank, parsed.projects);
+      finalProjects = mergedBank.linkedProjects;
+      if (mergedBank.addedCount > 0) {
+        setProjectBank(mergedBank.bank);
+        saveProjectBank(user.uid, mergedBank.bank);
+      }
+    }
+
     const merged: MasterResume = ensureResumeMeta(
       {
         ...parsed,
+        projects: finalProjects,
         id: currentId,
         name: currentName,
         updatedAt: new Date().toISOString(),
@@ -285,6 +333,10 @@ export default function ExperiencePage() {
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            <ProjectBankModeToggle
+              enabled={projectBankEnabled}
+              onChange={setProjectBankEnabled}
+            />
             <button
               type="button"
               onClick={handleCreateNewResume}
@@ -517,12 +569,25 @@ export default function ExperiencePage() {
                     onChange={(experience) => update({ experience })}
                   />
                 )}
-                {hasResumeSection(activeResume, "projects") && (
-                  <ProjectsSection
-                    projects={activeResume.projects}
+                {projectBankEnabled ? (
+                  <ProjectBankSection
+                    bank={projectBank}
+                    activeResume={activeResume}
                     known={known}
-                    onChange={(projects) => update({ projects })}
+                    onChangeBank={(nextBank) => {
+                      setProjectBank(nextBank);
+                      saveProjectBank(user.uid, nextBank);
+                    }}
+                    onChangeResumeProjects={(projects) => update({ projects })}
                   />
+                ) : (
+                  hasResumeSection(activeResume, "projects") && (
+                    <ProjectsSection
+                      projects={activeResume.projects}
+                      known={known}
+                      onChange={(projects) => update({ projects })}
+                    />
+                  )
                 )}
                 {hasResumeSection(activeResume, "awards") && (
                   <AwardsSection

@@ -1117,13 +1117,51 @@ export function generateResumePdfBytes(resume: MasterResume): Uint8Array {
 }
 
 /**
- * Compiles the reconstructed LaTeX document via TeX Live (`pdflatex` / `lualatex`)
- * and returns a Blob URL suitable for in-screen `<iframe src={blobUrl} />` visualization
- * (without triggering a browser file download). Falls back to the local vector PDF generator if offline.
+ * Counts the rendered page count of a compiled PDF byte buffer (supports TeX Live `pdflatex`/`lualatex`
+ * as well as HireMe's client-side vector PDF fallback).
  */
-export async function compileResumePdfBlobUrl(resume: MasterResume): Promise<string> {
+export function countCompiledPdfPages(pdfBytes: Uint8Array): number {
+  if (!pdfBytes || pdfBytes.length < 16) return 1;
+  let text = "";
+  const chunkSize = 8192;
+  for (let i = 0; i < pdfBytes.length; i += chunkSize) {
+    const slice = pdfBytes.subarray(i, Math.min(i + chunkSize, pdfBytes.length));
+    text += String.fromCharCode(...slice);
+  }
+
+  const pagesDictMatches = [...text.matchAll(/\/Type\s*\/Pages\b[\s\S]{0,240}?\/Count\s+(\d+)/g)];
+  if (pagesDictMatches.length > 0) {
+    const maxCount = pagesDictMatches.reduce(
+      (max, m) => Math.max(max, Number(m[1]) || 0),
+      0
+    );
+    if (maxCount >= 1) return maxCount;
+  }
+
+  const leafPageMatches = text.match(/\/Type\s*\/Page\b(?!s)/g);
+  if (leafPageMatches && leafPageMatches.length >= 1) {
+    return leafPageMatches.length;
+  }
+
+  return 1;
+}
+
+export interface CompiledResumePdfResult {
+  blobUrl: string;
+  pageCount: number;
+  engine: "texlive" | "local";
+}
+
+/**
+ * Compiles the reconstructed LaTeX document via TeX Live (`pdflatex` / `lualatex`)
+ * and returns a Blob URL plus the exact compiled PDF page count.
+ */
+export async function compileResumePdfWithMeta(
+  resume: MasterResume
+): Promise<CompiledResumePdfResult> {
   const latexSource = reconstructLatexResume(resume);
   let pdfBytes: Uint8Array | null = null;
+  let engine: "texlive" | "local" = "local";
 
   try {
     const res = await fetch("/api/resume/compile-pdf", {
@@ -1136,6 +1174,7 @@ export async function compileResumePdfBlobUrl(resume: MasterResume): Promise<str
       const arr = new Uint8Array(buf);
       if (arr.length > 4 && arr[0] === 0x25 && arr[1] === 0x50 && arr[2] === 0x44 && arr[3] === 0x46) {
         pdfBytes = arr;
+        engine = "texlive";
       }
     }
   } catch (e) {
@@ -1144,10 +1183,26 @@ export async function compileResumePdfBlobUrl(resume: MasterResume): Promise<str
 
   if (!pdfBytes) {
     pdfBytes = generateResumePdfBytes(resume);
+    engine = "local";
   }
 
+  const pageCount = countCompiledPdfPages(pdfBytes);
   const blob = new Blob([pdfBytes.buffer as ArrayBuffer], { type: "application/pdf" });
-  return URL.createObjectURL(blob);
+  return {
+    blobUrl: URL.createObjectURL(blob),
+    pageCount,
+    engine,
+  };
+}
+
+/**
+ * Compiles the reconstructed LaTeX document via TeX Live (`pdflatex` / `lualatex`)
+ * and returns a Blob URL suitable for in-screen `<iframe src={blobUrl} />` visualization
+ * (without triggering a browser file download). Falls back to the local vector PDF generator if offline.
+ */
+export async function compileResumePdfBlobUrl(resume: MasterResume): Promise<string> {
+  const result = await compileResumePdfWithMeta(resume);
+  return result.blobUrl;
 }
 
 /**

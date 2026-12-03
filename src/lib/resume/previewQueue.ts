@@ -9,7 +9,7 @@ import {
   runLarpAlignmentPipeline,
   type LarpAlignmentRun,
 } from "./larpEngine";
-import type { MasterResume } from "./types";
+import type { MasterResume, ProjectSelectionEntry } from "./types";
 import { uid } from "./utils";
 import { loadAgentsQueue } from "./agentsQueue";
 
@@ -29,6 +29,10 @@ export interface PreviewQueueItem {
   selectedSkillNames: string[];
   customSkillCategoryByName: Record<string, string>;
   pushedToAgentsAt?: string;
+  /** Optional Project Bank state for this queued job slot (only used when Project Bank mode is enabled). */
+  projectBankEnabled?: boolean;
+  selectedProjects?: ProjectSelectionEntry[];
+  activeProjectPresetId?: string | null;
 }
 
 const PREVIEW_QUEUE_KEY = (uidStr: string) => `hireme_preview_queue_${uidStr}`;
@@ -87,6 +91,15 @@ function normalizeQueueItems(parsed: unknown): PreviewQueueItem[] {
         : defaultSkillNames,
       customSkillCategoryByName: item.customSkillCategoryByName || {},
       pushedToAgentsAt: item.pushedToAgentsAt,
+      ...(item.projectBankEnabled !== undefined
+        ? { projectBankEnabled: Boolean(item.projectBankEnabled) }
+        : {}),
+      ...(Array.isArray(item.selectedProjects)
+        ? { selectedProjects: item.selectedProjects }
+        : {}),
+      ...(item.activeProjectPresetId !== undefined
+        ? { activeProjectPresetId: item.activeProjectPresetId }
+        : {}),
     };
   });
 }
@@ -422,6 +435,9 @@ export function enqueuePreviewItem(
     applySkillsSwap: boolean;
     selectedSkillNames?: string[];
     customSkillCategoryByName?: Record<string, string>;
+    projectBankEnabled?: boolean;
+    selectedProjects?: ProjectSelectionEntry[];
+    activeProjectPresetId?: string | null;
   },
   currentQueue?: PreviewQueueItem[]
 ): PreviewQueueItem {
@@ -457,6 +473,15 @@ export function enqueuePreviewItem(
     applySkillsSwap: params.applySkillsSwap,
     selectedSkillNames: defaultSkillNames,
     customSkillCategoryByName: { ...(params.customSkillCategoryByName || {}) },
+    ...(params.projectBankEnabled !== undefined
+      ? { projectBankEnabled: params.projectBankEnabled }
+      : {}),
+    ...(params.selectedProjects !== undefined
+      ? { selectedProjects: structuredClone(params.selectedProjects) }
+      : {}),
+    ...(params.activeProjectPresetId !== undefined
+      ? { activeProjectPresetId: params.activeProjectPresetId }
+      : {}),
   };
   const updated = [newItem, ...existing.filter((i) => i.id !== newItem.id)];
 
@@ -516,6 +541,9 @@ export function updatePreviewQueueItem(
       | "selectedSkillNames"
       | "customSkillCategoryByName"
       | "pushedToAgentsAt"
+      | "projectBankEnabled"
+      | "selectedProjects"
+      | "activeProjectPresetId"
     >
   >,
   currentQueue?: PreviewQueueItem[]
