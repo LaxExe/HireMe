@@ -170,7 +170,7 @@ export function normalizeProjectBankData(raw: unknown): ProjectBankStoreData {
   const activePresetId =
     typeof obj.activePresetId === "string" && presets.some((p) => p.id === obj.activePresetId)
       ? obj.activePresetId
-      : presets.find((p) => p.isDefault)?.id;
+      : undefined;
 
   return {
     projects,

@@ -21,6 +21,7 @@ import {
   materializeProjectFromBank,
   materializeProjectSelection,
   mergeResumeProjectsIntoBank,
+  normalizeProjectBankData,
   seedProjectBankFromResumes,
 } from "../../projectBankModel";
 import type { BankProject, MasterResume, ProjectBankStoreData } from "../../types";
@@ -462,5 +463,76 @@ describe("Project Bank Mode, Multi-Case Store & Automatic Layout Measurement", (
       focusedRecommendations: true,
     });
     assert.equal(stableRun.projectRecommendation, undefined);
+  });
+
+  it("keeps Sets completely independent and preserves Custom (undefined activePresetId) and newly added Cases", () => {
+    const bankProjects = makeSampleBank();
+    const now = "2026-12-02T00:00:00.000Z";
+    const bank: ProjectBankStoreData = {
+      projects: bankProjects,
+      presets: [
+        {
+          id: "set-1",
+          name: "Set 1",
+          isDefault: true,
+          entries: [
+            { projectId: "bp-fullstack", caseId: "case-fs-full", excludedOptionalBulletIds: [] },
+            { projectId: "bp-systems", caseId: "case-sys-cpp", excludedOptionalBulletIds: [] },
+          ],
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: "set-2",
+          name: "Set 2",
+          entries: [
+            { projectId: "bp-fullstack", caseId: "case-fs-compact", excludedOptionalBulletIds: [] },
+            { projectId: "bp-systems", caseId: "case-sys-cpp", excludedOptionalBulletIds: [] },
+          ],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      activePresetId: undefined,
+      updatedAt: now,
+    };
+
+    // Normalizing with activePresetId: undefined must NOT snap back to isDefault preset
+    const normalizedCustom = normalizeProjectBankData(bank);
+    assert.equal(normalizedCustom.activePresetId, undefined);
+
+    // Removing bp-systems from Set 1 leaves Set 2 completely untouched
+    const afterRemoveFromSet1: ProjectBankStoreData = normalizeProjectBankData({
+      ...bank,
+      activePresetId: "set-1",
+      presets: bank.presets.map((pr) =>
+        pr.id === "set-1"
+          ? { ...pr, entries: pr.entries.filter((e) => e.projectId !== "bp-systems") }
+          : pr
+      ),
+    });
+    assert.equal(afterRemoveFromSet1.presets[0].entries.length, 1);
+    assert.equal(afterRemoveFromSet1.presets[1].entries.length, 2);
+    assert.equal(afterRemoveFromSet1.presets[1].entries[0].caseId, "case-fs-compact");
+
+    // Adding a new Case to bp-fullstack keeps existing Cases and Set 2's chosen Case intact
+    const withCase3: ProjectBankStoreData = normalizeProjectBankData({
+      ...afterRemoveFromSet1,
+      projects: afterRemoveFromSet1.projects.map((p) =>
+        p.id === "bp-fullstack"
+          ? {
+              ...p,
+              cases: [
+                ...p.cases,
+                { id: "case-fs-3", name: "Case 3", techStack: ["Go"], bullets: [] },
+              ],
+              defaultCaseId: "case-fs-3",
+            }
+          : p
+      ),
+    });
+    const fsProj = withCase3.projects.find((p) => p.id === "bp-fullstack");
+    assert.equal(fsProj?.cases.length, 3);
+    assert.equal(withCase3.presets[1].entries[0].caseId, "case-fs-compact");
   });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Bookmark,
@@ -48,8 +48,9 @@ const bankProjectMetaFields = (p?: BankProject) => [
 
 function BankProjectCard({
   project,
-  isOnResume,
-  activeResumeCaseId,
+  isIncluded,
+  activeSetName,
+  activeCaseIdFromParent,
   format,
   known,
   isDragging,
@@ -58,14 +59,15 @@ function BankProjectCard({
   onDragOver,
   onDrop,
   onDragEnd,
-  onToggleOnResume,
+  onToggleIncluded,
   onChangeProject,
   onSelectCase,
   onDeleteProject,
 }: {
   project: BankProject;
-  isOnResume: boolean;
-  activeResumeCaseId?: string;
+  isIncluded: boolean;
+  activeSetName?: string;
+  activeCaseIdFromParent?: string;
   format: typeof DEFAULT_RESUME_FORMAT;
   known: string[];
   isDragging: boolean;
@@ -74,7 +76,7 @@ function BankProjectCard({
   onDragOver: (e: React.DragEvent<HTMLElement>) => void;
   onDrop: (e: React.DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
-  onToggleOnResume: (caseId: string) => void;
+  onToggleIncluded: (caseId: string) => void;
   onChangeProject: (next: BankProject, activeCaseId: string) => void;
   onSelectCase: (caseId: string) => void;
   onDeleteProject: () => void;
@@ -82,18 +84,28 @@ function BankProjectCard({
   const [editingMeta, setEditingMeta] = useState(false);
   const [addingLink, setAddingLink] = useState(false);
   const [selectedCaseId, setSelectedCaseId] = useState<string>(
-    activeResumeCaseId || project.defaultCaseId || project.cases[0]?.id || ""
+    activeCaseIdFromParent || project.defaultCaseId || project.cases[0]?.id || ""
   );
   const [renamingCaseId, setRenamingCaseId] = useState<string | null>(null);
   const [caseNameDraft, setCaseNameDraft] = useState("");
   const [editingTechStack, setEditingTechStack] = useState(false);
   const [techStackDraft, setTechStackDraft] = useState("");
 
+  // Sync displayed Case whenever switching between Sets or Master Resumes
+  useEffect(() => {
+    if (
+      activeCaseIdFromParent &&
+      project.cases.some((c) => c.id === activeCaseIdFromParent)
+    ) {
+      setSelectedCaseId(activeCaseIdFromParent);
+    }
+  }, [activeCaseIdFromParent, project.cases]);
+
   const activeCase = getCaseForBankProject(
     project,
     project.cases.some((c) => c.id === selectedCaseId)
       ? selectedCaseId
-      : activeResumeCaseId || project.defaultCaseId
+      : activeCaseIdFromParent || project.defaultCaseId
   );
 
   const handleSwitchCase = (caseId: string) => {
@@ -128,11 +140,14 @@ function BankProjectCard({
     const nextProj: BankProject = {
       ...project,
       cases: [...project.cases, newCase],
+      defaultCaseId: newCaseId,
       updatedAt: new Date().toISOString(),
     };
     setSelectedCaseId(newCaseId);
+    setRenamingCaseId(null);
+    setEditingTechStack(false);
+    // Single atomic update (avoid calling onSelectCase with stale project closure)
     onChangeProject(nextProj, newCaseId);
-    onSelectCase(newCaseId);
   };
 
   const handleDuplicateCase = () => {
@@ -149,11 +164,14 @@ function BankProjectCard({
     const nextProj: BankProject = {
       ...project,
       cases: [...project.cases, clonedCase],
+      defaultCaseId: newCaseId,
       updatedAt: new Date().toISOString(),
     };
     setSelectedCaseId(newCaseId);
+    setRenamingCaseId(null);
+    setEditingTechStack(false);
+    // Single atomic update
     onChangeProject(nextProj, newCaseId);
-    onSelectCase(newCaseId);
   };
 
   const handleDeleteCase = (caseId: string) => {
@@ -221,6 +239,14 @@ function BankProjectCard({
   const optionalCount = activeCase.bullets.filter((b) => b.optional).length;
   const mandatoryCount = activeCase.bullets.length - optionalCount;
 
+  const includedLabel = activeSetName
+    ? isIncluded
+      ? `In "${activeSetName}"`
+      : "Bank Only"
+    : isIncluded
+    ? "On Resume"
+    : "Bank Only";
+
   return (
     <article
       id={`proj-${project.id}`}
@@ -234,13 +260,13 @@ function BankProjectCard({
           ? "opacity-40 border-neutral-400"
           : isDropTarget
           ? "border-neutral-900 ring-1 ring-neutral-900/10"
-          : isOnResume
+          : isIncluded
           ? "border-neutral-300"
-          : "border-[#ebebeb]"
+          : "border-[#ebebeb] opacity-85"
       }`}
     >
       <header className="px-4 py-3.5 space-y-2.5">
-        {/* Top Row: Name + On Resume / Bank Only toggle + Actions */}
+        {/* Top Row: Name + In Set / On Resume toggle + Actions */}
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div className="flex items-start gap-2 min-w-0">
             <span
@@ -277,20 +303,20 @@ function BankProjectCard({
             <button
               type="button"
               role="switch"
-              aria-checked={isOnResume}
-              onClick={() => onToggleOnResume(activeCase.id)}
+              aria-checked={isIncluded}
+              onClick={() => onToggleIncluded(activeCase.id)}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-mono text-[10px] font-medium border active:scale-95 transition-all cursor-pointer ${
-                isOnResume
+                isIncluded
                   ? "bg-neutral-900 text-white border-neutral-900"
                   : "bg-[#fafafa] text-neutral-600 border-[#ebebeb] hover:border-neutral-400 hover:text-neutral-900"
               }`}
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  isOnResume ? "bg-emerald-400" : "bg-neutral-400"
+                  isIncluded ? "bg-emerald-400" : "bg-neutral-400"
                 }`}
               />
-              <span>{isOnResume ? "On Resume" : "Bank Only"}</span>
+              <span className="max-w-[140px] truncate">{includedLabel}</span>
             </button>
             <button
               type="button"
@@ -303,7 +329,8 @@ function BankProjectCard({
             <button
               type="button"
               onClick={onDeleteProject}
-              aria-label={`Delete ${project.name}`}
+              title="Permanently delete project from Shared Project Bank"
+              aria-label={`Delete ${project.name} from Project Bank`}
               className="p-1 text-neutral-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors active:scale-95 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -569,6 +596,14 @@ export default function ProjectBankSection({
 
   const fmt = activeResume.format ?? DEFAULT_RESUME_FORMAT;
 
+  const activePreset = useMemo(
+    () =>
+      bank.activePresetId
+        ? bank.presets.find((p) => p.id === bank.activePresetId) ?? null
+        : null,
+    [bank.presets, bank.activePresetId]
+  );
+
   const budget = useMemo(
     () =>
       measureProjectSpaceBudget(activeResume, {
@@ -588,32 +623,69 @@ export default function ProjectBankSection({
     return map;
   }, [activeResume.projects, bank]);
 
-  const syncBankProjectIntoResumeIfPresent = (
-    updatedProject: BankProject,
-    activeCaseId: string
-  ) => {
-    if (!onResumeMap.has(updatedProject.id)) return;
+  const activePresetEntryByProjectId = useMemo(() => {
+    const map = new Map(
+      (activePreset?.entries ?? []).map((entry) => [entry.projectId, entry])
+    );
+    return map;
+  }, [activePreset]);
+
+  const syncBankIntoResume = (nextBank: ProjectBankStoreData, targetPreset?: ProjectPreset | null) => {
+    if (targetPreset) {
+      const materialized = materializeProjectSelection(nextBank, targetPreset.entries);
+      onChangeResumeProjects(materialized);
+      return;
+    }
     const nextProjects = activeResume.projects.map((rp) => {
-      const matches =
-        rp.bankProjectId === updatedProject.id ||
-        rp.id === updatedProject.id ||
-        normalizeProjectNameKey(rp.name) === normalizeProjectNameKey(updatedProject.name);
-      if (!matches) return rp;
-      return materializeProjectFromBank(updatedProject, activeCaseId);
+      const bp = findMatchingBankProject(nextBank, rp);
+      if (!bp) return rp;
+      return materializeProjectFromBank(bp, rp.bankCaseId || bp.defaultCaseId);
     });
     onChangeResumeProjects(nextProjects);
   };
 
-  const handleToggleOnResume = (bp: BankProject, activeCaseId: string) => {
+  /**
+   * Toggles a project ON/OFF in ONLY the active Set (if a Set is selected) or on the Master Resume.
+   * Never touches other Sets or deletes the project from the Shared Project Bank.
+   */
+  const handleToggleIncluded = (bp: BankProject, activeCaseId: string) => {
+    const now = new Date().toISOString();
+    if (activePreset) {
+      const existsInSet = activePresetEntryByProjectId.has(bp.id);
+      const nextEntries = existsInSet
+        ? activePreset.entries.filter((e) => e.projectId !== bp.id)
+        : [
+            ...activePreset.entries,
+            {
+              projectId: bp.id,
+              caseId: activeCaseId,
+              excludedOptionalBulletIds: [],
+            },
+          ];
+
+      const updatedPreset: ProjectPreset = {
+        ...activePreset,
+        entries: nextEntries,
+        updatedAt: now,
+      };
+      const nextBank: ProjectBankStoreData = {
+        ...bank,
+        presets: bank.presets.map((pr) => (pr.id === activePreset.id ? updatedPreset : pr)),
+        updatedAt: now,
+      };
+      onChangeBank(nextBank);
+      syncBankIntoResume(nextBank, updatedPreset);
+      return;
+    }
+
     const isCurrentlyOn = onResumeMap.has(bp.id);
     if (isCurrentlyOn) {
-      const next = activeResume.projects.filter((rp) => {
-        return !(
-          rp.bankProjectId === bp.id ||
-          rp.id === bp.id ||
-          normalizeProjectNameKey(rp.name) === normalizeProjectNameKey(bp.name)
-        );
-      });
+      const next = activeResume.projects.filter(
+        (rp) =>
+          rp.bankProjectId !== bp.id &&
+          rp.id !== bp.id &&
+          normalizeProjectNameKey(rp.name) !== normalizeProjectNameKey(bp.name)
+      );
       onChangeResumeProjects(next);
     } else {
       const materialized = materializeProjectFromBank(bp, activeCaseId);
@@ -621,39 +693,139 @@ export default function ProjectBankSection({
     }
   };
 
+  /**
+   * Switches a project's Case:
+   * - If a Set is active and includes this project, updates ONLY that active Set's `caseId`
+   *   (leaving all other Sets completely independent).
+   * - Otherwise updates the project's default Case and Master Resume.
+   */
   const handleSelectCase = (bp: BankProject, caseId: string) => {
+    const now = new Date().toISOString();
+
+    if (activePreset && activePresetEntryByProjectId.has(bp.id)) {
+      const updatedPreset: ProjectPreset = {
+        ...activePreset,
+        entries: activePreset.entries.map((e) =>
+          e.projectId === bp.id
+            ? { ...e, caseId, excludedOptionalBulletIds: [] }
+            : e
+        ),
+        updatedAt: now,
+      };
+      const nextBank: ProjectBankStoreData = {
+        ...bank,
+        presets: bank.presets.map((pr) => (pr.id === activePreset.id ? updatedPreset : pr)),
+        updatedAt: now,
+      };
+      onChangeBank(nextBank);
+      syncBankIntoResume(nextBank, updatedPreset);
+      return;
+    }
+
     const updatedBankProj: BankProject = {
       ...bp,
       defaultCaseId: caseId,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
-    onChangeBank({
+    const nextBank: ProjectBankStoreData = {
       ...bank,
       projects: bank.projects.map((p) => (p.id === bp.id ? updatedBankProj : p)),
-      updatedAt: new Date().toISOString(),
-    });
-    syncBankProjectIntoResumeIfPresent(updatedBankProj, caseId);
+      updatedAt: now,
+    };
+    onChangeBank(nextBank);
+
+    if (onResumeMap.has(bp.id)) {
+      const nextProjects = activeResume.projects.map((rp) => {
+        const matches =
+          rp.bankProjectId === bp.id ||
+          rp.id === bp.id ||
+          normalizeProjectNameKey(rp.name) === normalizeProjectNameKey(bp.name);
+        return matches ? materializeProjectFromBank(updatedBankProj, caseId) : rp;
+      });
+      onChangeResumeProjects(nextProjects);
+    }
   };
 
+  /**
+   * Atomically updates a BankProject (metadata, Case additions/clones/deletes, Case techStack/bullets).
+   * If an active Set includes this project, points ONLY the active Set to `activeCaseId` and leaves other Sets untouched.
+   */
   const handleChangeBankProject = (nextProj: BankProject, activeCaseId: string) => {
-    onChangeBank({
+    const now = new Date().toISOString();
+    const validCaseIds = new Set(nextProj.cases.map((c) => c.id));
+
+    let nextActivePreset: ProjectPreset | null = activePreset;
+    const nextPresets = bank.presets.map((pr) => {
+      const hasProj = pr.entries.some((e) => e.projectId === nextProj.id);
+      if (!hasProj) return pr;
+
+      const updatedEntries = pr.entries.map((e) => {
+        if (e.projectId !== nextProj.id) return e;
+        if (activePreset && pr.id === activePreset.id) {
+          return {
+            ...e,
+            caseId: validCaseIds.has(activeCaseId) ? activeCaseId : nextProj.defaultCaseId,
+            excludedOptionalBulletIds: e.caseId === activeCaseId ? e.excludedOptionalBulletIds : [],
+          };
+        }
+        // Other Sets keep their own chosen Case unless that Case was deleted
+        return validCaseIds.has(e.caseId)
+          ? e
+          : { ...e, caseId: nextProj.defaultCaseId, excludedOptionalBulletIds: [] };
+      });
+
+      const updated = { ...pr, entries: updatedEntries, updatedAt: now };
+      if (activePreset && pr.id === activePreset.id) {
+        nextActivePreset = updated;
+      }
+      return updated;
+    });
+
+    const nextBank: ProjectBankStoreData = {
       ...bank,
       projects: bank.projects.map((p) => (p.id === nextProj.id ? nextProj : p)),
-      updatedAt: new Date().toISOString(),
-    });
-    syncBankProjectIntoResumeIfPresent(nextProj, activeCaseId);
+      presets: nextPresets,
+      updatedAt: now,
+    };
+
+    onChangeBank(nextBank);
+
+    if (nextActivePreset) {
+      syncBankIntoResume(nextBank, nextActivePreset);
+    } else if (onResumeMap.has(nextProj.id)) {
+      const nextProjects = activeResume.projects.map((rp) => {
+        const matches =
+          rp.bankProjectId === nextProj.id ||
+          rp.id === nextProj.id ||
+          normalizeProjectNameKey(rp.name) === normalizeProjectNameKey(nextProj.name);
+        return matches ? materializeProjectFromBank(nextProj, activeCaseId) : rp;
+      });
+      onChangeResumeProjects(nextProjects);
+    }
   };
 
   const handleDeleteBankProject = (bp: BankProject) => {
-    onChangeBank({
+    if (typeof window !== "undefined") {
+      const setHint = activePreset
+        ? ` To remove it only from "${activePreset.name}", toggle the pill button instead.`
+        : "";
+      const confirmed = window.confirm(
+        `Permanently delete "${bp.name}" from your Shared Project Bank and all Sets?${setHint}`
+      );
+      if (!confirmed) return;
+    }
+
+    const now = new Date().toISOString();
+    const nextBank: ProjectBankStoreData = {
       ...bank,
       projects: bank.projects.filter((p) => p.id !== bp.id),
       presets: bank.presets.map((pr) => ({
         ...pr,
         entries: pr.entries.filter((e) => e.projectId !== bp.id),
       })),
-      updatedAt: new Date().toISOString(),
-    });
+      updatedAt: now,
+    };
+    onChangeBank(nextBank);
     if (onResumeMap.has(bp.id)) {
       const next = activeResume.projects.filter(
         (rp) =>
@@ -677,15 +849,31 @@ export default function ProjectBankSection({
       const nextBankProjects = [...bank.projects];
       const [moved] = nextBankProjects.splice(srcIdx, 1);
       nextBankProjects.splice(dstIdx, 0, moved);
-      onChangeBank({
-        ...bank,
-        projects: nextBankProjects,
-        updatedAt: new Date().toISOString(),
+      const orderIndex = new Map(nextBankProjects.map((p, i) => [p.id, i]));
+      const now = new Date().toISOString();
+
+      let nextActivePreset: ProjectPreset | null = activePreset;
+      const nextPresets = bank.presets.map((pr) => {
+        if (!activePreset || pr.id !== activePreset.id) return pr;
+        const sortedEntries = [...pr.entries].sort(
+          (a, b) => (orderIndex.get(a.projectId) ?? 999) - (orderIndex.get(b.projectId) ?? 999)
+        );
+        const updated = { ...pr, entries: sortedEntries, updatedAt: now };
+        nextActivePreset = updated;
+        return updated;
       });
 
-      // Keep active resume projects ordered consistently with bank reorder
-      if (onResumeMap.size > 1) {
-        const orderIndex = new Map(nextBankProjects.map((p, i) => [p.id, i]));
+      const nextBank: ProjectBankStoreData = {
+        ...bank,
+        projects: nextBankProjects,
+        presets: nextPresets,
+        updatedAt: now,
+      };
+      onChangeBank(nextBank);
+
+      if (nextActivePreset) {
+        syncBankIntoResume(nextBank, nextActivePreset);
+      } else if (onResumeMap.size > 1) {
         const sortedResumeProjects = [...activeResume.projects].sort((a, b) => {
           const ma = findMatchingBankProject(bank, a);
           const mb = findMatchingBankProject(bank, b);
@@ -711,12 +899,21 @@ export default function ProjectBankSection({
     });
   };
 
+  const handleSelectCustomMode = () => {
+    onChangeBank({
+      ...bank,
+      activePresetId: undefined,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
   const handleSaveCurrentPreset = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = presetNameDraft.trim();
     if (!cleanName) return;
-    const entries = getSelectionEntriesFromMasterResume(activeResume, bank);
-    if (entries.length === 0) return;
+    const entries = activePreset
+      ? structuredClone(activePreset.entries)
+      : getSelectionEntriesFromMasterResume(activeResume, bank);
 
     const now = new Date().toISOString();
     const newPreset: ProjectPreset = {
@@ -726,12 +923,14 @@ export default function ProjectBankSection({
       createdAt: now,
       updatedAt: now,
     };
-    onChangeBank({
+    const nextBank: ProjectBankStoreData = {
       ...bank,
       presets: [...bank.presets, newPreset],
       activePresetId: newPreset.id,
       updatedAt: now,
-    });
+    };
+    onChangeBank(nextBank);
+    syncBankIntoResume(nextBank, newPreset);
     setPresetNameDraft("");
     setSavingPreset(false);
   };
@@ -798,7 +997,7 @@ export default function ProjectBankSection({
           )}
         </div>
 
-        {/* Pre-Configured Sets (Presets) */}
+        {/* Independent Pre-Configured Sets (Presets) */}
         <div className="pt-2.5 border-t border-[#ebebeb] flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-neutral-500 font-semibold mr-1">
@@ -806,8 +1005,20 @@ export default function ProjectBankSection({
               <span>Sets</span>
             </span>
 
+            <button
+              type="button"
+              onClick={handleSelectCustomMode}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border active:scale-95 transition-all cursor-pointer ${
+                !activePreset
+                  ? "bg-neutral-900 text-white border-neutral-900 shadow-2xs"
+                  : "bg-[#fafafa] text-neutral-600 border-[#ebebeb] hover:border-neutral-300"
+              }`}
+            >
+              <span>Custom</span>
+            </button>
+
             {bank.presets.map((preset) => {
-              const isSelected = bank.activePresetId === preset.id;
+              const isSelected = activePreset?.id === preset.id;
               return (
                 <div
                   key={preset.id}
@@ -857,15 +1068,15 @@ export default function ProjectBankSection({
                   onKeyDown={(e) => {
                     if (e.key === "Escape") setSavingPreset(false);
                   }}
-                  placeholder="Set name..."
-                  className="px-2.5 py-1 text-[11px] bg-[#fafafa] border border-neutral-400 rounded-full w-32 focus:outline-none focus:border-neutral-900"
+                  placeholder="New set name..."
+                  className="px-2.5 py-1 text-[11px] bg-[#fafafa] border border-neutral-400 rounded-full w-36 focus:outline-none focus:border-neutral-900"
                 />
                 <button
                   type="submit"
                   disabled={!presetNameDraft.trim()}
                   className="px-2.5 py-1 text-[11px] font-medium text-white bg-neutral-900 hover:bg-neutral-800 rounded-full disabled:opacity-40 active:scale-95 transition-all cursor-pointer"
                 >
-                  Save
+                  Create
                 </button>
                 <button
                   type="button"
@@ -878,12 +1089,11 @@ export default function ProjectBankSection({
             ) : (
               <button
                 type="button"
-                disabled={onResumeCount === 0}
                 onClick={() => setSavingPreset(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-dashed border-[#d4d4d4] text-[11px] font-mono text-neutral-500 hover:text-neutral-900 hover:border-neutral-900 disabled:opacity-40 active:scale-95 transition-all cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-dashed border-[#d4d4d4] text-[11px] font-mono text-neutral-500 hover:text-neutral-900 hover:border-neutral-900 active:scale-95 transition-all cursor-pointer"
               >
                 <Plus className="w-3 h-3" />
-                <span>Save On-Resume as Set</span>
+                <span>New Set</span>
               </button>
             )}
           </div>
@@ -936,13 +1146,20 @@ export default function ProjectBankSection({
       )}
 
       {bank.projects.map((bp) => {
+        const presetEntry = activePreset ? activePresetEntryByProjectId.get(bp.id) : undefined;
         const matchedOnResume = onResumeMap.get(bp.id);
+        const isIncluded = activePreset ? Boolean(presetEntry) : Boolean(matchedOnResume);
+        const activeCaseIdFromParent = activePreset
+          ? presetEntry?.caseId || bp.defaultCaseId
+          : matchedOnResume?.bankCaseId || bp.defaultCaseId;
+
         return (
           <BankProjectCard
             key={bp.id}
             project={bp}
-            isOnResume={Boolean(matchedOnResume)}
-            activeResumeCaseId={matchedOnResume?.bankCaseId}
+            isIncluded={isIncluded}
+            activeSetName={activePreset?.name}
+            activeCaseIdFromParent={activeCaseIdFromParent}
             format={fmt}
             known={known}
             isDragging={draggedProjId === bp.id}
@@ -965,7 +1182,7 @@ export default function ProjectBankSection({
               setDraggedProjId(null);
               setDropTargetProjId(null);
             }}
-            onToggleOnResume={(caseId) => handleToggleOnResume(bp, caseId)}
+            onToggleIncluded={(caseId) => handleToggleIncluded(bp, caseId)}
             onChangeProject={(next, caseId) => handleChangeBankProject(next, caseId)}
             onSelectCase={(caseId) => handleSelectCase(bp, caseId)}
             onDeleteProject={() => handleDeleteBankProject(bp)}
