@@ -1,8 +1,10 @@
 import type {
+  BankProject,
   Bullet,
   CalibrationConfig,
   DomainContext,
   MasterResume,
+  ProjectSelectionEntry,
   SkillCategory,
 } from "../types";
 import type { BulletFitResult } from "../utils";
@@ -303,6 +305,52 @@ export interface KeywordDiagnostic {
   implausibleSlotsCount?: number;
 }
 
+export interface RankedProjectCaseEvaluation {
+  caseId: string;
+  caseName: string;
+  techStack: string[];
+  score: number;
+  matchedKeywords: string[];
+  /** Total bullet lines when all bullets in this Case are enabled. */
+  fullBulletLines: number;
+  /** Mandatory-only bullet lines in this Case. */
+  mandatoryBulletLines: number;
+  /** Total vertical line equivalents (including header + spacing) when full. */
+  fullLineEquivalents: number;
+  /** Mandatory-only vertical line equivalents (including header + spacing). */
+  mandatoryLineEquivalents: number;
+  /** Vertical points when full (excluding inter-project gap). */
+  fullHeightPt: number;
+  /** Vertical points when mandatory-only (excluding inter-project gap). */
+  mandatoryHeightPt: number;
+  /** Optional bullet count inside this Case. */
+  optionalBulletCount: number;
+}
+
+export interface RankedBankProject {
+  projectId: string;
+  projectName: string;
+  score: number;
+  recommendedCaseId: string;
+  rationale: string;
+  matchedKeywords: string[];
+  source: "llm" | "deterministic";
+  cases: RankedProjectCaseEvaluation[];
+}
+
+export interface ProjectRecommendationRun {
+  rankedProjects: RankedBankProject[];
+  recommendedEntries: ProjectSelectionEntry[];
+  budget: {
+    malleableLinesReserved: number;
+    freeLinesWithMalleable: number;
+    freeLinesWithoutMalleable: number;
+    recommendedUsedLines: number;
+    exceedsOnePage: boolean;
+  };
+  source: "llm" | "deterministic";
+}
+
 export interface LarpAlignmentRun {
   tiers: LarpTierClassification;
   skillSwaps: SkillSwapChange[];
@@ -310,6 +358,7 @@ export interface LarpAlignmentRun {
   bulletProposals: BulletMutationProposal[];
   malleableBullets: MalleableSynthesizedBullet[];
   aiRecommendation: AiBelievabilityRecommendation | null;
+  projectRecommendation?: ProjectRecommendationRun;
   guardrailVerifiedZeroBanned: boolean;
   diagnostics: KeywordDiagnostic[];
   ledger: LedgerEntry[];
@@ -323,4 +372,12 @@ export interface LarpAlignmentRun {
   };
 }
 
-export type { Bullet, CalibrationConfig, MasterResume, SkillCategory, BulletFitResult };
+export type {
+  BankProject,
+  Bullet,
+  CalibrationConfig,
+  MasterResume,
+  ProjectSelectionEntry,
+  SkillCategory,
+  BulletFitResult,
+};

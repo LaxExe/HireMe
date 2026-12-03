@@ -47,9 +47,25 @@ import {
   subscribePreviewQueue,
   type PreviewQueueItem,
 } from "@/lib/resume/previewQueue";
-import { parseMarkup, plainText } from "@/lib/resume/utils";
-import type { MasterResume } from "@/lib/resume/types";
+import { parseMarkup, plainText, uid } from "@/lib/resume/utils";
+import type {
+  MasterResume,
+  ProjectBankStoreData,
+  ProjectPreset,
+  ProjectSelectionEntry,
+} from "@/lib/resume/types";
+import {
+  emptyProjectBank,
+  materializeProjectSelection,
+  saveProjectBank,
+  seedProjectBankFromResumes,
+  subscribeProjectBank,
+} from "@/lib/resume/projectBank";
 import DefaultPicksBar from "@/components/resume/DefaultPicksBar";
+import ProjectBankModeToggle, {
+  useProjectBankMode,
+} from "@/components/resume/ProjectBankModeToggle";
+import ProjectPickerPanel from "@/components/resume/ProjectPickerPanel";
 import {
   applyDefaultPickToMasterResume,
   buildCompanyDefaultPicksMap,
@@ -96,6 +112,11 @@ export default function OperationsPage() {
   const [aiProposing, setAiProposing] = useState(false);
   const [llmTelemetry, setLlmTelemetry] = useState<LlmTelemetry | null>(null);
   const [collapsedMalleableIds, setCollapsedMalleableIds] = useState<Record<string, boolean>>({});
+  const { projectBankEnabled, setProjectBankEnabled } = useProjectBankMode(user?.uid);
+  const [projectBank, setProjectBank] = useState<ProjectBankStoreData>(emptyProjectBank);
+  const [projectBankLoaded, setProjectBankLoaded] = useState(false);
+  const [selectedProjects, setSelectedProjects] = useState<ProjectSelectionEntry[]>([]);
+  const [activeProjectPresetId, setActiveProjectPresetId] = useState<string | null>("ai");
 
   const fetchJobDescriptionFromUrl = async (urlToFetch: string) => {
     if (!urlToFetch || !urlToFetch.trim()) return;
@@ -187,11 +208,27 @@ export default function OperationsPage() {
       setPreviewQueue(items);
     });
 
+    const unsubBank = subscribeProjectBank(user.uid, (nextBank) => {
+      setProjectBank(nextBank);
+      setProjectBankLoaded(true);
+    });
+
     return () => {
       unsubMaster();
       unsubPreview();
+      unsubBank();
     };
   }, [user]);
+
+  useEffect(() => {
+    if (!user || !resumeReady || !projectBankLoaded || !projectBankEnabled) return;
+    if (projectBank.projects.length > 0 || masterResumes.length === 0) return;
+    const seeded = seedProjectBankFromResumes(projectBank, masterResumes, selectedResumeId);
+    if (seeded.seeded) {
+      setProjectBank(seeded.bank);
+      saveProjectBank(user.uid, seeded.bank);
+    }
+  }, [user, resumeReady, projectBankLoaded, projectBankEnabled, projectBank, masterResumes, selectedResumeId]);
 
   if (loading || !user || !resumeReady) {
     return (
@@ -223,9 +260,11 @@ export default function OperationsPage() {
     targetJd: string,
     currentResume: MasterResume,
     customExcludedPairs?: Set<string>,
-    customVariantOffset = 0
+    customVariantOffset = 0,
+    overrideProjectBankMode?: boolean
   ) => {
-    const kwResult = matchJobDescriptionWithResume(targetJd, currentResume);
+    const useBank = overrideProjectBankMode ?? projectBankEnabled;
+    const activeBankProjects = useBank ? projectBank.projects : undefined;
     const defaultPicksMap = buildCompanyDefaultPicksMap(currentResume, user.uid);
     const alignment = runLarpAlignmentPipeline(targetJd, currentResume, {
       jdId: roleName || undefined,
@@ -234,8 +273,21 @@ export default function OperationsPage() {
       mode: "framing",
       focusedRecommendations: true,
       defaultPicksByCompanyKey: defaultPicksMap,
+      projectBankMode: useBank,
+      projectBank: activeBankProjects,
     });
+    const recEntries = alignment.projectRecommendation?.recommendedEntries ?? [];
+    const evalResume =
+      useBank && activeBankProjects && activeBankProjects.length > 0
+        ? {
+            ...currentResume,
+            projects: materializeProjectSelection(projectBank, recEntries),
+          }
+        : currentResume;
+    const kwResult = matchJobDescriptionWithResume(targetJd, evalResume);
     setMatchResult(kwResult);
+    setSelectedProjects(recEntries);
+    setActiveProjectPresetId("ai");
     setLlmTelemetry(null);
     setEditingBulletId(null);
     setEditingMalleableOptId(null);
@@ -285,9 +337,23 @@ export default function OperationsPage() {
         focusedRecommendations: true,
         strictLlmOnly: true,
         defaultPicksByCompanyKey: defaultPicksMap,
+        projectBankMode: useBank,
+        projectBank: activeBankProjects,
       })
         .then((asyncRun) => {
           setLarpRun(asyncRun);
+          if (useBank && asyncRun.projectRecommendation) {
+            setSelectedProjects(asyncRun.projectRecommendation.recommendedEntries);
+            setActiveProjectPresetId("ai");
+            const asyncEvalResume = {
+              ...currentResume,
+              projects: materializeProjectSelection(
+                projectBank,
+                asyncRun.projectRecommendation.recommendedEntries
+              ),
+            };
+            setMatchResult(matchJobDescriptionWithResume(targetJd, asyncEvalResume));
+          }
           if (asyncRun.llmTelemetry) {
             setLlmTelemetry(asyncRun.llmTelemetry);
           }
@@ -535,6 +601,29 @@ export default function OperationsPage() {
     });
   };
 
+  const handleSaveProjectPresetFromOperations = (
+    name: string,
+    entries: ProjectSelectionEntry[]
+  ) => {
+    const now = new Date().toISOString();
+    const newPreset: ProjectPreset = {
+      id: uid("pset"),
+      name,
+      entries: structuredClone(entries),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextBank: ProjectBankStoreData = {
+      ...projectBank,
+      presets: [...projectBank.presets, newPreset],
+      activePresetId: newPreset.id,
+      updatedAt: now,
+    };
+    setProjectBank(nextBank);
+    saveProjectBank(user.uid, nextBank);
+    setActiveProjectPresetId(newPreset.id);
+  };
+
   const handleQueueIntoPreviewSlot = () => {
     if (!resume || !larpRun) return;
     const item = enqueuePreviewItem(
@@ -552,6 +641,13 @@ export default function OperationsPage() {
         selectedSkillNames: applySkillsSwap
           ? larpRun.skillSwaps.flatMap((s) => s.added)
           : [],
+        ...(projectBankEnabled
+          ? {
+              projectBankEnabled: true,
+              selectedProjects,
+              activeProjectPresetId,
+            }
+          : {}),
       },
       previewQueue
     );
@@ -566,6 +662,8 @@ export default function OperationsPage() {
     setAcceptedBullets(new Set());
     setAcceptedMalleable(new Set());
     setSelectedMalleableOption({});
+    setSelectedProjects([]);
+    setActiveProjectPresetId("ai");
     setEditingBulletId(null);
     setEditingMalleableOptId(null);
     setApplySkillsSwap(true);
@@ -591,6 +689,21 @@ export default function OperationsPage() {
             Defensible Resume Alignment & keyword matching engine
           </p>
         </div>
+        <ProjectBankModeToggle
+          enabled={projectBankEnabled}
+          onChange={(nextMode) => {
+            setProjectBankEnabled(nextMode);
+            if (resume && jobDescription.trim() && (matchResult || larpRun)) {
+              executeAnalysisAndLarp(
+                jobDescription.trim(),
+                resume,
+                excludedPairs,
+                variantOffset,
+                nextMode
+              );
+            }
+          }}
+        />
       </div>
 
       {/* Queued Confirmation Banner (shown after Queue to Preview Slot resets inputs) */}
@@ -1539,6 +1652,35 @@ export default function OperationsPage() {
                     </div>
                   )}
                 </div>
+
+                {/* Step 5: Project Bank AI Recommendation & Manual Override (Project Bank Mode Only) */}
+                {projectBankEnabled && resume && (
+                  <ProjectPickerPanel
+                    bank={projectBank}
+                    baseResume={resume}
+                    selectedEntries={selectedProjects}
+                    activePresetId={activeProjectPresetId}
+                    recommendation={larpRun.projectRecommendation}
+                    activeMalleableLines={
+                      acceptedMalleable.size > 0
+                        ? acceptedMalleable.size
+                        : resume.calibration?.malleableLines ?? 1
+                    }
+                    onChangeSelection={(entries, presetId) => {
+                      setSelectedProjects(entries);
+                      setActiveProjectPresetId(presetId);
+                      if (jobDescription.trim()) {
+                        const evalRes = {
+                          ...resume,
+                          projects: materializeProjectSelection(projectBank, entries),
+                        };
+                        setMatchResult(matchJobDescriptionWithResume(jobDescription.trim(), evalRes));
+                      }
+                    }}
+                    onSavePreset={handleSaveProjectPresetFromOperations}
+                    title="Step 5 · Recommended Projects & Cases"
+                  />
+                )}
 
                 {/* Queue to Preview Slot Bar with Resume Selection */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#ebebeb]">

@@ -16,6 +16,9 @@ export {
   type MalleableBulletOption,
   type MalleableSynthesizedBullet,
   type PolicyMode,
+  type ProjectRecommendationRun,
+  type RankedBankProject,
+  type RankedProjectCaseEvaluation,
   type ScoreFeatures,
   type SkillCandidateOption,
   type SkillSwapChange,
@@ -114,6 +117,7 @@ export {
   parseLlmRewritesJson,
   parseRewrites,
   pLimit,
+  PROJECT_PICKER_SYSTEM,
   PROMPT_VERSION,
   proposeAndValidateLlmBulletCandidates,
   proposeWithLlm,
@@ -146,6 +150,13 @@ export {
   type LarpUserActionEvent,
   type LedgerEntry,
 } from "./larp/ledger";
+
+export {
+  packProjectsIntoBudget,
+  recommendProjectsForJd,
+  recommendProjectsForJdAsync,
+  type ProjectPickerOptions,
+} from "./larp/projectPicker";
 
 export {
   FOCUSED_ALIGNMENT_PROMPT_VERSION,

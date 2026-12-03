@@ -60,13 +60,29 @@ export interface PendingMasterResume {
   timestamp: string;
 }
 
+export interface PendingProjectBank {
+  type: "projectBank";
+  uid: string;
+  data: string;
+  timestamp: string;
+}
+
+export interface PendingProjectBankMode {
+  type: "projectBankMode";
+  uid: string;
+  enabled: boolean;
+  timestamp: string;
+}
+
 export type PendingSyncItem =
   | PendingAppliedJob
   | PendingCandidate
   | PendingRole
   | PendingAgentsQueue
   | PendingPreviewQueue
-  | PendingMasterResume;
+  | PendingMasterResume
+  | PendingProjectBank
+  | PendingProjectBankMode;
 
 const OFFLINE_QUEUE_KEY = "hireme_offline_sync_queue";
 
@@ -159,6 +175,16 @@ export async function flushOfflineQueue(): Promise<void> {
           payload.activeResumeId = item.activeResumeId;
         }
         await update(ref(rtdb, `masterResumes/${item.uid}`), payload);
+      } else if (item.type === "projectBank") {
+        await update(ref(rtdb, `masterResumes/${item.uid}/projectBank`), {
+          data: item.data,
+          updatedAt: item.timestamp,
+        });
+      } else if (item.type === "projectBankMode") {
+        await update(ref(rtdb, `masterResumes/${item.uid}/preferences`), {
+          projectBankEnabled: item.enabled,
+          updatedAt: item.timestamp,
+        });
       }
     } catch (e) {
       console.warn("Could not sync offline item to Firebase, will retry when network restores:", e);

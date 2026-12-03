@@ -12,6 +12,8 @@ export interface Bullet {
   text: string;
   tools: string[];
   metrics: string[];
+  /** When true, this bullet is optional/removable during Project Bank auto-packing or Preview catering. Defaults to false (mandatory). */
+  optional?: boolean;
 }
 
 export interface Job {
@@ -55,6 +57,54 @@ export interface Project {
   tags?: DomainContext[];
   /** Persistent default 1-line malleable bullet shared across all job applications for this role. */
   defaultMalleableBullet?: string;
+  /** Optional linkage to a Shared Project Bank project and Case. */
+  bankProjectId?: string;
+  bankCaseId?: string;
+}
+
+export interface ProjectCase {
+  id: string;
+  name: string;
+  techStack: string[];
+  bullets: Bullet[];
+  note?: string;
+}
+
+export interface BankProject {
+  id: string;
+  name: string;
+  url: string;
+  linkIcon?: string;
+  links?: ProjectLink[];
+  meta: string;
+  tags?: DomainContext[];
+  cases: ProjectCase[];
+  defaultCaseId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectSelectionEntry {
+  projectId: string;
+  caseId: string;
+  /** Optional bullet IDs inside the chosen Case that are toggled OFF. Mandatory bullets are always included. */
+  excludedOptionalBulletIds: string[];
+}
+
+export interface ProjectPreset {
+  id: string;
+  name: string;
+  entries: ProjectSelectionEntry[];
+  isDefault?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectBankStoreData {
+  projects: BankProject[];
+  presets: ProjectPreset[];
+  activePresetId?: string;
+  updatedAt: string;
 }
 
 export interface Education {

@@ -34,7 +34,13 @@ import {
   runLarpAlignmentPipelineAsync,
 } from "@/lib/resume/larpEngine";
 import { buildCompanyDefaultPicksMap } from "@/lib/resume/defaultMalleablePicks";
-import type { MasterResume } from "@/lib/resume/types";
+import type { MasterResume, ProjectBankStoreData } from "@/lib/resume/types";
+import {
+  emptyProjectBank,
+  readLocalProjectBankEnabled,
+  subscribeProjectBank,
+  subscribeProjectBankEnabled,
+} from "@/lib/resume/projectBank";
 import {
   subscribeAgentsQueue,
   type AgentResumeEntry,
@@ -169,6 +175,8 @@ export default function DbViewerPage() {
   const [myPreviewItems, setMyPreviewItems] = useState<PreviewQueueItem[]>([]);
   const [masterResumes, setMasterResumes] = useState<MasterResume[]>([]);
   const [selectedResumeId, setSelectedResumeId] = useState<string>("");
+  const [projectBankEnabled, setProjectBankEnabled] = useState<boolean>(false);
+  const [projectBank, setProjectBank] = useState<ProjectBankStoreData>(emptyProjectBank);
 
   // Add to My Preview state
   const [queueingPreviewId, setQueueingPreviewId] = useState<string | null>(null);
@@ -387,10 +395,14 @@ export default function DbViewerPage() {
         return preferred?.id || "";
       });
     });
+    const unsubBankMode = subscribeProjectBankEnabled(user.uid, setProjectBankEnabled);
+    const unsubBank = subscribeProjectBank(user.uid, setProjectBank);
     return () => {
       unsubAgents();
       unsubPreview();
       unsubMaster();
+      unsubBankMode();
+      unsubBank();
     };
   }, [user]);
 
@@ -645,12 +657,16 @@ export default function DbViewerPage() {
 
       const effectiveJd = resolvedJd || job.jobTitle;
       const defaultPicksMap = buildCompanyDefaultPicksMap(activeBaseResume, user.uid);
+      const useBank = projectBankEnabled || readLocalProjectBankEnabled(user.uid);
+      const bankProjects = useBank && projectBank.projects.length > 0 ? projectBank.projects : undefined;
 
       let alignment = runLarpAlignmentPipeline(effectiveJd, activeBaseResume, {
         jdId: job.jobTitle || undefined,
         mode: "framing",
         focusedRecommendations: true,
         defaultPicksByCompanyKey: defaultPicksMap,
+        projectBankMode: useBank,
+        projectBank: bankProjects,
       });
 
       try {
@@ -662,6 +678,8 @@ export default function DbViewerPage() {
           focusedRecommendations: true,
           strictLlmOnly: true,
           defaultPicksByCompanyKey: defaultPicksMap,
+          projectBankMode: useBank,
+          projectBank: bankProjects,
         });
       } catch {
         // Keep clean alignment if API call is unreachable
@@ -689,6 +707,13 @@ export default function DbViewerPage() {
           selectedMalleableOptionBySlotId: initialOptMap,
           applySkillsSwap: true,
           selectedSkillNames: alignment.skillSwaps.flatMap((s) => s.added),
+          ...(useBank && alignment.projectRecommendation
+            ? {
+                projectBankEnabled: true,
+                selectedProjects: alignment.projectRecommendation.recommendedEntries,
+                activeProjectPresetId: "ai",
+              }
+            : {}),
         },
         myPreviewItems
       );

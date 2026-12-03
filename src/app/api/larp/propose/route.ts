@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { createHash } from "crypto";
-import { JUDGE_SYSTEM, PROMPT_VERSION, DRAFT_SYSTEM, SYSTEM } from "@/lib/resume/larp/llm";
+import {
+  JUDGE_SYSTEM,
+  PROJECT_PICKER_SYSTEM,
+  PROMPT_VERSION,
+  DRAFT_SYSTEM,
+  SYSTEM,
+} from "@/lib/resume/larp/llm";
 
 const MODEL =
   process.env.LARP_MODEL ?? process.env.LARP_LLM_MODEL ?? "gemini-3.5-flash-lite";
@@ -11,7 +17,12 @@ const RATE_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 30;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
-const ALLOWED_SYSTEM_PROMPTS = new Set([SYSTEM, DRAFT_SYSTEM, JUDGE_SYSTEM]);
+const ALLOWED_SYSTEM_PROMPTS = new Set([
+  SYSTEM,
+  DRAFT_SYSTEM,
+  JUDGE_SYSTEM,
+  PROJECT_PICKER_SYSTEM,
+]);
 
 function getClientKey(req: Request, uid?: string): string {
   if (uid) return `uid:${uid}`;
@@ -83,10 +94,11 @@ export async function POST(req: Request) {
   }
 
   const { system, user, temperature = 0.7 } = await req.json().catch(() => ({}));
+  const maxUserChars = system === PROJECT_PICKER_SYSTEM ? 16000 : 8000;
   if (
     typeof system !== "string" ||
     typeof user !== "string" ||
-    user.length > 8000 ||
+    user.length > maxUserChars ||
     system.length > 8000
   ) {
     return NextResponse.json({ error: "bad request" }, { status: 400 });
@@ -128,7 +140,7 @@ export async function POST(req: Request) {
           generationConfig: {
             temperature,
             responseMimeType: "application/json",
-            maxOutputTokens: 350,
+            maxOutputTokens: system === PROJECT_PICKER_SYSTEM ? 950 : 350,
           },
         }),
       }

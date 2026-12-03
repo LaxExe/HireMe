@@ -363,6 +363,7 @@ function BulletEditor({
 function BulletCard({
   bullet,
   known,
+  showOptionalToggle = false,
   isDragging,
   isDropTarget,
   onDragStart,
@@ -374,6 +375,7 @@ function BulletCard({
 }: {
   bullet: Bullet;
   known: string[];
+  showOptionalToggle?: boolean;
   isDragging: boolean;
   isDropTarget: boolean;
   onDragStart: (e: React.DragEvent<HTMLDivElement>) => void;
@@ -466,6 +468,19 @@ function BulletCard({
             ))}
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
+            {showOptionalToggle && (
+              <button
+                type="button"
+                onClick={() => onChange({ ...bullet, optional: !bullet.optional })}
+                className={`px-2 py-0.5 rounded-full font-mono text-[10px] border transition-all active:scale-95 cursor-pointer ${
+                  bullet.optional
+                    ? "bg-neutral-100 text-neutral-600 border-[#ebebeb] hover:border-neutral-400"
+                    : "bg-neutral-900 text-white border-neutral-900 hover:bg-neutral-800"
+                }`}
+              >
+                {bullet.optional ? "Optional" : "Mandatory"}
+              </button>
+            )}
             <FitMeter text={bullet.text} />
             <button
               type="button"
@@ -491,10 +506,12 @@ function BulletCard({
 export default function BulletList({
   bullets,
   known,
+  showOptionalToggle = false,
   onChange,
 }: {
   bullets: Bullet[];
   known: string[];
+  showOptionalToggle?: boolean;
   onChange: (bullets: Bullet[]) => void;
 }) {
   const [adding, setAdding] = useState(false);
@@ -526,6 +543,7 @@ export default function BulletList({
           key={b.id}
           bullet={b}
           known={known}
+          showOptionalToggle={showOptionalToggle}
           isDragging={draggedId === b.id}
           isDropTarget={dropTargetId === b.id && draggedId !== b.id}
           onDragStart={(e) => {

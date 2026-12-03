@@ -1,4 +1,5 @@
 import { matchJobDescriptionWithResume, type KeywordMatchItem } from "../keywordMatch";
+import { applyProjectSelectionToResume } from "../projectBankModel";
 import { plainText, splitItems } from "../utils";
 import { applyLarpMutationsToResume } from "./apply";
 import { classifyBulletContext } from "./candidates";
@@ -24,14 +25,17 @@ import {
 } from "./malleable";
 import { selectBulletMutations, type KeywordCandidateStats } from "./optimizer";
 import { getCentralizedTargetKeywords } from "./policy";
+import { recommendProjectsForJd, recommendProjectsForJdAsync } from "./projectPicker";
 import { smartSwapSkillsSection } from "./skills";
 import { containsPhrase } from "./text";
 import type {
+  BankProject,
   CandidateBulletSlot,
   LarpAlignmentRun,
   LarpTierClassification,
   MasterResume,
   PolicyMode,
+  ProjectRecommendationRun,
   ViolationCode,
 } from "./types";
 import { buildKeywordDiagnostics, evaluateBelievabilityAndRecommend } from "./verify";
@@ -51,12 +55,21 @@ export interface LarpPipelineOptions {
   defaultPicksByCompanyKey?: Record<string, string>;
   /** When true, only LLM-approved and LLM-written rewrites are emitted (never falls back to static regex/template injections). */
   strictLlmOnly?: boolean;
+  /** When true, activates Project Bank ranking/packing, keeps project bullets verbatim, and restricts malleable bullets to Work Experience only. */
+  projectBankMode?: boolean;
+  /** Shared Project Bank pool used when `projectBankMode` is true. */
+  projectBank?: BankProject[];
+  /** Override to restrict malleable 1-line bullets strictly to Work Experience. */
+  experienceOnlyMalleable?: boolean;
+  /** Override to skip Step 3 keyword-injection rewrites on project bullets. */
+  skipProjectBulletRewrites?: boolean;
 }
 
 function buildSlotsFromResume(
   resume: MasterResume,
   oneLineMaxChars: number,
-  twoLineMaxChars: number
+  twoLineMaxChars: number,
+  skipProjects = false
 ): CandidateBulletSlot[] {
   const slots: CandidateBulletSlot[] = [];
 
@@ -102,46 +115,48 @@ function buildSlotsFromResume(
     }
   });
 
-  for (const proj of resume.projects) {
-    const containerTags =
-      proj.tags && proj.tags.length > 0
-        ? proj.tags
-        : inferDomainTags(proj.name, proj.techStack);
+  if (!skipProjects) {
+    for (const proj of resume.projects) {
+      const containerTags =
+        proj.tags && proj.tags.length > 0
+          ? proj.tags
+          : inferDomainTags(proj.name, proj.techStack);
 
-    for (const bullet of proj.bullets) {
-      const origPlainLen = plainText(bullet.text).trim().length;
-      if (origPlainLen === 0) continue;
-      const origLines = origPlainLen <= oneLineMaxChars ? 1 : 2;
-      const maxAllowedChars = origLines === 1 ? oneLineMaxChars : twoLineMaxChars;
-      const charSlack = maxAllowedChars - origPlainLen;
-      const bulletTags = Array.from(
-        new Set([
-          ...containerTags,
-          ...inferDomainTags(
-            `${proj.name} ${proj.techStack.join(" ")} ${plainText(bullet.text)}`,
-            bullet.tools
-          ),
-        ])
-      );
-      const context = classifyBulletContext(
-        bullet.text,
-        `${proj.name} ${proj.techStack.join(" ")}`,
-        proj.tags
-      );
+      for (const bullet of proj.bullets) {
+        const origPlainLen = plainText(bullet.text).trim().length;
+        if (origPlainLen === 0) continue;
+        const origLines = origPlainLen <= oneLineMaxChars ? 1 : 2;
+        const maxAllowedChars = origLines === 1 ? oneLineMaxChars : twoLineMaxChars;
+        const charSlack = maxAllowedChars - origPlainLen;
+        const bulletTags = Array.from(
+          new Set([
+            ...containerTags,
+            ...inferDomainTags(
+              `${proj.name} ${proj.techStack.join(" ")} ${plainText(bullet.text)}`,
+              bullet.tools
+            ),
+          ])
+        );
+        const context = classifyBulletContext(
+          bullet.text,
+          `${proj.name} ${proj.techStack.join(" ")}`,
+          proj.tags
+        );
 
-      slots.push({
-        bullet,
-        containerId: proj.id,
-        containerTitle: proj.name,
-        containerKind: "project",
-        containerStack: proj.techStack,
-        context,
-        tags: bulletTags,
-        defensibilityBonus: 6,
-        origPlainLen,
-        maxAllowedChars,
-        charSlack,
-      });
+        slots.push({
+          bullet,
+          containerId: proj.id,
+          containerTitle: proj.name,
+          containerKind: "project",
+          containerStack: proj.techStack,
+          context,
+          tags: bulletTags,
+          defensibilityBonus: 6,
+          origPlainLen,
+          maxAllowedChars,
+          charSlack,
+        });
+      }
     }
   }
 
@@ -440,7 +455,32 @@ export function runLarpAlignmentPipeline(
       : variantOffsetOrOptions;
   const variantOffset = options.variantOffset ?? 0;
 
-  const baseTiers = classifyJobDescriptionTiers(jobDescription, resume);
+  let projectRecommendation: ProjectRecommendationRun | undefined;
+  let workingResume = resume;
+  const isProjectBankActive = Boolean(
+    options.projectBankMode && options.projectBank && options.projectBank.length > 0
+  );
+  if (isProjectBankActive && options.projectBank) {
+    projectRecommendation = recommendProjectsForJd(
+      jobDescription,
+      resume,
+      options.projectBank
+    );
+    workingResume = applyProjectSelectionToResume(
+      resume,
+      { projects: options.projectBank, presets: [], updatedAt: "" },
+      projectRecommendation.recommendedEntries
+    );
+  }
+
+  const experienceOnlyMalleable = Boolean(
+    options.projectBankMode || options.experienceOnlyMalleable
+  );
+  const skipProjectRewrites = Boolean(
+    options.projectBankMode || options.skipProjectBulletRewrites
+  );
+
+  const baseTiers = classifyJobDescriptionTiers(jobDescription, workingResume);
   const weightedMap = extractWeightedJdKeywords(jobDescription);
   const keywordWeights = new Map<string, number>();
   for (const [k, v] of weightedMap.entries()) {
@@ -448,22 +488,27 @@ export function runLarpAlignmentPipeline(
   }
 
   const focusedResolved = options.focusedRecommendations
-    ? buildFocusedTiersAndTargets(jobDescription, resume, baseTiers, keywordWeights)
+    ? buildFocusedTiersAndTargets(jobDescription, workingResume, baseTiers, keywordWeights)
     : null;
   const tiers = focusedResolved ? focusedResolved.tiers : baseTiers;
 
   const { updatedCategories, changes: skillSwaps } = smartSwapSkillsSection(
-    resume.skills,
+    workingResume.skills,
     tiers,
     SINGLE_LINE_NCU,
     Boolean(options.focusedRecommendations)
   );
 
-  const cal = resume.calibration ?? DEFAULT_CALIBRATION;
+  const cal = workingResume.calibration ?? DEFAULT_CALIBRATION;
   const oneLineMaxChars = cal.oneLineMax || DEFAULT_CALIBRATION.oneLineMax;
   const twoLineMaxChars = cal.twoLineMax || DEFAULT_CALIBRATION.twoLineMax;
 
-  const slots = buildSlotsFromResume(resume, oneLineMaxChars, twoLineMaxChars);
+  const slots = buildSlotsFromResume(
+    workingResume,
+    oneLineMaxChars,
+    twoLineMaxChars,
+    skipProjectRewrites
+  );
   const bannedLower = tiers.tier_2_banned.map((b) => b.toLowerCase());
   const centralizedTargetKeywords = focusedResolved
     ? focusedResolved.bulletTargets
@@ -488,7 +533,7 @@ export function runLarpAlignmentPipeline(
 
   const malleableCount = cal.malleableLines ?? 1;
   const malleableBullets = synthesizeMalleableOneLineBullets(
-    resume,
+    workingResume,
     tiers,
     malleableCount,
     variantOffset,
@@ -499,7 +544,10 @@ export function runLarpAlignmentPipeline(
           keywordWeights,
           defaultPicksByCompanyKey: options.defaultPicksByCompanyKey,
           extraBulletTargets: focusedResolved?.bulletTargets,
+          experienceOnly: experienceOnlyMalleable,
         }
+      : experienceOnlyMalleable
+      ? { experienceOnly: true }
       : undefined
   );
   const aiRecommendation = evaluateBelievabilityAndRecommend(
@@ -508,7 +556,7 @@ export function runLarpAlignmentPipeline(
     cal,
     {
       jobDescription,
-      baseResume: resume,
+      baseResume: workingResume,
       updatedSkills: updatedCategories,
       tiers,
     }
@@ -527,7 +575,7 @@ export function runLarpAlignmentPipeline(
     bulletProposals,
     candidateStats: statsOut,
     keywordWeights,
-    resume,
+    resume: workingResume,
     mode: options.mode ?? "framing",
   });
 
@@ -551,7 +599,7 @@ export function runLarpAlignmentPipeline(
   const acceptedBulletIds = new Set(bulletProposals.map((p) => p.bulletId));
   const acceptedMalleableIds = new Set(malleableBullets.slice(0, 1).map((m) => m.id));
   const afterResume = applyLarpMutationsToResume(
-    resume,
+    workingResume,
     {
       tiers,
       skillSwaps,
@@ -559,6 +607,7 @@ export function runLarpAlignmentPipeline(
       bulletProposals,
       malleableBullets,
       aiRecommendation,
+      ...(projectRecommendation ? { projectRecommendation } : {}),
       guardrailVerifiedZeroBanned,
       diagnostics,
       ledger,
@@ -568,7 +617,7 @@ export function runLarpAlignmentPipeline(
     true,
     acceptedMalleableIds
   );
-  const coverage = computeCoverageBeforeAfter(jobDescription, resume, afterResume);
+  const coverage = computeCoverageBeforeAfter(jobDescription, workingResume, afterResume);
 
   return {
     tiers,
@@ -577,6 +626,7 @@ export function runLarpAlignmentPipeline(
     bulletProposals,
     malleableBullets,
     aiRecommendation,
+    ...(projectRecommendation ? { projectRecommendation } : {}),
     guardrailVerifiedZeroBanned,
     diagnostics,
     ledger,
@@ -599,7 +649,33 @@ export async function runLarpAlignmentPipelineAsync(
     return runLarpAlignmentPipeline(jobDescription, resume, options);
   }
 
-  const baseTiers = classifyJobDescriptionTiers(jobDescription, resume);
+  let projectRecommendation: ProjectRecommendationRun | undefined;
+  let workingResume = resume;
+  const isProjectBankActive = Boolean(
+    options.projectBankMode && options.projectBank && options.projectBank.length > 0
+  );
+  if (isProjectBankActive && options.projectBank) {
+    projectRecommendation = await recommendProjectsForJdAsync(
+      jobDescription,
+      resume,
+      options.projectBank,
+      { completer: options.llm }
+    );
+    workingResume = applyProjectSelectionToResume(
+      resume,
+      { projects: options.projectBank, presets: [], updatedAt: "" },
+      projectRecommendation.recommendedEntries
+    );
+  }
+
+  const experienceOnlyMalleable = Boolean(
+    options.projectBankMode || options.experienceOnlyMalleable
+  );
+  const skipProjectRewrites = Boolean(
+    options.projectBankMode || options.skipProjectBulletRewrites
+  );
+
+  const baseTiers = classifyJobDescriptionTiers(jobDescription, workingResume);
   const weightedMap = extractWeightedJdKeywords(jobDescription);
   const keywordWeights = new Map<string, number>();
   for (const [k, v] of weightedMap.entries()) {
@@ -607,22 +683,27 @@ export async function runLarpAlignmentPipelineAsync(
   }
 
   const focusedResolved = options.focusedRecommendations
-    ? buildFocusedTiersAndTargets(jobDescription, resume, baseTiers, keywordWeights)
+    ? buildFocusedTiersAndTargets(jobDescription, workingResume, baseTiers, keywordWeights)
     : null;
   const tiers = focusedResolved ? focusedResolved.tiers : baseTiers;
 
   const { updatedCategories, changes: skillSwaps } = smartSwapSkillsSection(
-    resume.skills,
+    workingResume.skills,
     tiers,
     SINGLE_LINE_NCU,
     Boolean(options.focusedRecommendations)
   );
 
-  const cal = resume.calibration ?? DEFAULT_CALIBRATION;
+  const cal = workingResume.calibration ?? DEFAULT_CALIBRATION;
   const oneLineMaxChars = cal.oneLineMax || DEFAULT_CALIBRATION.oneLineMax;
   const twoLineMaxChars = cal.twoLineMax || DEFAULT_CALIBRATION.twoLineMax;
 
-  const slots = buildSlotsFromResume(resume, oneLineMaxChars, twoLineMaxChars);
+  const slots = buildSlotsFromResume(
+    workingResume,
+    oneLineMaxChars,
+    twoLineMaxChars,
+    skipProjectRewrites
+  );
   const bannedLower = tiers.tier_2_banned.map((b) => b.toLowerCase());
   const centralizedTargetKeywords = focusedResolved
     ? focusedResolved.bulletTargets
@@ -638,7 +719,7 @@ export async function runLarpAlignmentPipelineAsync(
       tiers,
       cal,
       completer: options.llm,
-      resume,
+      resume: workingResume,
       model: options.llmModel,
       enableJudge: options.enableJudge,
       guardCtx,
@@ -676,7 +757,7 @@ export async function runLarpAlignmentPipelineAsync(
 
   const malleableCount = cal.malleableLines ?? 1;
   const malleableBullets = synthesizeMalleableOneLineBullets(
-    resume,
+    workingResume,
     tiers,
     malleableCount,
     variantOffset,
@@ -687,12 +768,18 @@ export async function runLarpAlignmentPipelineAsync(
           keywordWeights,
           defaultPicksByCompanyKey: options.defaultPicksByCompanyKey,
           extraBulletTargets: focusedResolved?.bulletTargets,
+          experienceOnly: experienceOnlyMalleable,
         }
+      : experienceOnlyMalleable
+      ? { experienceOnly: true }
       : undefined
   );
 
   if (options.includeLlmMalleable && malleableBullets.length > 0) {
-    const allContainers = selectEligibleContainersForMalleableLines(resume);
+    const allContainers = selectEligibleContainersForMalleableLines(
+      workingResume,
+      experienceOnlyMalleable
+    );
     await Promise.all(
       malleableBullets.map(async (mb, mbIdx) => {
         const container =
@@ -766,7 +853,7 @@ export async function runLarpAlignmentPipelineAsync(
     cal,
     {
       jobDescription,
-      baseResume: resume,
+      baseResume: workingResume,
       updatedSkills: updatedCategories,
       tiers,
     }
@@ -785,7 +872,7 @@ export async function runLarpAlignmentPipelineAsync(
     bulletProposals,
     candidateStats: statsOut,
     keywordWeights,
-    resume,
+    resume: workingResume,
     mode: options.mode ?? "framing",
   });
 
@@ -809,7 +896,7 @@ export async function runLarpAlignmentPipelineAsync(
   const acceptedBulletIds = new Set(bulletProposals.map((p) => p.bulletId));
   const acceptedMalleableIds = new Set(malleableBullets.slice(0, 1).map((m) => m.id));
   const afterResume = applyLarpMutationsToResume(
-    resume,
+    workingResume,
     {
       tiers,
       skillSwaps,
@@ -817,6 +904,7 @@ export async function runLarpAlignmentPipelineAsync(
       bulletProposals,
       malleableBullets,
       aiRecommendation,
+      ...(projectRecommendation ? { projectRecommendation } : {}),
       guardrailVerifiedZeroBanned,
       diagnostics,
       ledger,
@@ -826,7 +914,7 @@ export async function runLarpAlignmentPipelineAsync(
     true,
     acceptedMalleableIds
   );
-  const coverage = computeCoverageBeforeAfter(jobDescription, resume, afterResume);
+  const coverage = computeCoverageBeforeAfter(jobDescription, workingResume, afterResume);
 
   return {
     tiers,
@@ -835,6 +923,7 @@ export async function runLarpAlignmentPipelineAsync(
     bulletProposals,
     malleableBullets,
     aiRecommendation,
+    ...(projectRecommendation ? { projectRecommendation } : {}),
     guardrailVerifiedZeroBanned,
     diagnostics,
     ledger,
