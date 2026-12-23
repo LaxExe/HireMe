@@ -1,6 +1,10 @@
-import { matchJobDescriptionWithResume } from "../keywordMatch";
 import {
-  getResumeLayoutMetrics,
+  containsToken,
+  matchJobDescriptionWithResume,
+  segmentJobDescription,
+  TECH_DICTIONARY,
+} from "../keywordMatch";
+import {
   measureProjectCaseFootprint,
   measureProjectSpaceBudget,
 } from "../layoutMeasure";
@@ -14,11 +18,11 @@ import {
   type ProjectCase,
   type ProjectSelectionEntry,
 } from "../types";
-import { plainText } from "../utils";
+import { escapeRegExp, plainText } from "../utils";
+import { findCatalogEntry } from "./catalog";
 import { inferDomainTags } from "./config";
 import { extractWeightedJdKeywords } from "./jd";
 import { PROJECT_PICKER_SYSTEM, type Completer } from "./llm";
-import { containsPhrase } from "./text";
 import type {
   Context,
   ProjectRecommendationRun,
@@ -38,39 +42,220 @@ interface BulletKeywordScore {
   matchedKeywords: string[];
 }
 
+interface JdKeyword {
+  label: string;
+  weight: number;
+  inExperience: boolean;
+  /** Spellings that count as this exact technology. */
+  terms: string[];
+}
+
+/** What a Case shows a reader, split by whether trimming optional bullets can remove it. */
+interface CaseSignals {
+  bulletScores: BulletKeywordScore[];
+  /** Keywords visible in the project name, meta, or tech stack, whichever bullets are kept. */
+  headerKeywords: string[];
+}
+
+export interface PackProjectsOptions {
+  maxProjects?: number;
+  signalsByCaseKey?: Map<string, CaseSignals>;
+  /** JD weight by keyword label. Unlisted keywords count as 1. */
+  keywordWeights?: Map<string, number>;
+}
+
+/**
+ * Different spellings of the SAME technology. `TECH_DICTIONARY` aliases also group related but
+ * distinct tools (Jest/pytest, Kafka/RabbitMQ), which must not count as a match for each other.
+ */
+const SAME_TECH_SPELLINGS: string[][] = [
+  ["go", "golang"],
+  ["c++", "cpp", "c++17", "c++20", "c++23"],
+  ["c#", "csharp"],
+  ["python", "python3"],
+  ["typescript", "ts"],
+  ["javascript", "js", "es6", "ecmascript"],
+  ["rust", "rustlang"],
+  ["html", "html5"],
+  ["css", "css3"],
+  ["bash", "shell", "shell scripting"],
+  ["react", "react.js", "reactjs"],
+  ["next.js", "nextjs"],
+  ["node.js", "nodejs", "node"],
+  ["vue.js", "vue", "vuejs"],
+  ["express", "express.js", "expressjs"],
+  ["angular", "angularjs"],
+  ["tailwind css", "tailwind", "tailwindcss"],
+  [".net", "asp.net", ".net core", "dotnet"],
+  ["ruby on rails", "rails"],
+  ["spring boot", "spring", "spring framework"],
+  ["pytorch", "torch"],
+  ["scikit-learn", "sklearn"],
+  ["hugging face", "huggingface"],
+  ["ros 2", "ros2", "ros"],
+  ["qt", "qt5", "qt6"],
+  ["spark", "apache spark", "pyspark"],
+  ["postgresql", "postgres"],
+  ["mongodb", "mongo"],
+  ["sqlite", "sqlite3"],
+  ["firebase", "firestore", "firebase cloud functions"],
+  ["aws", "amazon web services", "s3", "ec2", "ecs", "eks", "rds", "sqs", "sns"],
+  ["gcp", "google cloud", "google cloud platform"],
+  ["azure", "microsoft azure"],
+  ["docker", "docker compose", "dockerfile"],
+  ["kubernetes", "k8s"],
+  ["kafka", "apache kafka"],
+  ["airflow", "apache airflow"],
+  ["ci/cd", "ci cd", "continuous integration", "continuous deployment"],
+  ["rest apis", "rest api", "rest", "restful", "restful api", "restful apis", "apis"],
+  ["websockets", "websocket"],
+  ["microservices", "microservice"],
+  ["distributed systems", "distributed system"],
+  ["llm", "llms", "large language model", "large language models", "genai", "generative ai"],
+  ["machine learning", "ml", "deep learning", "neural networks"],
+  ["computer vision", "cv"],
+  ["oauth", "oauth2", "oauth 2.0"],
+  ["foxglove", "foxglove studio"],
+  ["unit testing", "unit test", "unit tests"],
+];
+
+const spellingsByTerm = new Map<string, string[]>(
+  SAME_TECH_SPELLINGS.flatMap((group) =>
+    group.map((term): [string, string[]] => [term, group])
+  )
+);
+
+function spellingsOf(term: string): string[] {
+  const lower = term.toLowerCase();
+  return spellingsByTerm.get(lower) ?? [lower];
+}
+
+/**
+ * Collects each technology the JD names exactly once, with every spelling that should count as a
+ * match. When the JD names a specific tool that the dictionary files under a different one
+ * (e.g. pytest under Jest), the keyword is the tool the JD actually asked for.
+ */
+function buildJdKeywords(
+  jobDescription: string,
+  baseResume: MasterResume,
+  projectBank: BankProject[]
+): JdKeyword[] {
+  // Bank tech stacks are included so niche tools outside the dictionary are still recognized
+  const match = matchJobDescriptionWithResume(jobDescription, {
+    ...baseResume,
+    projects: [
+      {
+        id: "bank-stacks",
+        name: "",
+        url: "",
+        meta: "",
+        techStack: projectBank.flatMap((p) => p.cases.flatMap((c) => c.techStack)),
+        bullets: [],
+      },
+    ],
+  });
+
+  const keywords: JdKeyword[] = [];
+  const claimedTerms = new Set<string>();
+
+  const add = (label: string, weight: number, inExperience: boolean, rawTerms: string[]) => {
+    const terms = Array.from(new Set(rawTerms.flatMap(spellingsOf)));
+    if (terms.some((t) => claimedTerms.has(t))) return;
+    for (const t of terms) claimedTerms.add(t);
+    keywords.push({ label, weight, inExperience, terms });
+  };
+
+  for (const item of [...match.matched, ...match.missing]) {
+    const entry = TECH_DICTIONARY.find((e) => e.name === item.name);
+    const weight = item.weight ?? 0.7;
+    const inExperience = item.foundIn.includes("experience");
+    if (!entry) {
+      add(item.name, weight, inExperience, [item.name]);
+      continue;
+    }
+
+    const own = new Set(spellingsOf(entry.name));
+    const named = entry.aliases.filter((a) => containsToken(jobDescription, a));
+    // Skip longer forms of the parent itself ("embedded C", "Redux Toolkit")
+    const namedOther = named.filter(
+      (a) => !own.has(a) && ![...own].some((term) => containsToken(a, term, true))
+    );
+    // A weak alias alone ("containers") still points at the parent technology
+    if (named.length === 0 || named.some((a) => own.has(a))) {
+      add(entry.name, weight, inExperience, [entry.name]);
+    }
+    for (const alias of namedOther) {
+      const asWritten =
+        jobDescription.match(
+          new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(alias)}(?![A-Za-z0-9])`, "i")
+        )?.[0] ?? alias;
+      const usedInExperience = baseResume.experience.some((j) =>
+        j.bullets.some((b) => mentionsKeyword(plainText(b.text), spellingsOf(alias)))
+      );
+      add(asWritten, weight, usedInExperience, [alias]);
+    }
+  }
+
+  // Catalog-only terms the dictionary does not know
+  for (const kw of extractWeightedJdKeywords(jobDescription).values()) {
+    const named = (findCatalogEntry(kw.label)?.aliases ?? [kw.label]).filter((a) =>
+      containsToken(jobDescription, a)
+    );
+    if (named.length === 0) continue;
+    const usedInExperience = baseResume.experience.some((j) =>
+      j.bullets.some((b) => mentionsKeyword(plainText(b.text), named.flatMap(spellingsOf)))
+    );
+    add(kw.label, kw.weight, usedInExperience, named);
+  }
+
+  return keywords.sort((a, b) => b.weight - a.weight);
+}
+
+/** Prose check: short ambiguous names ("go", "rest") need tech-like casing and context. */
+function mentionsKeyword(text: string, terms: string[]): boolean {
+  return terms.some((t) => containsToken(text, t));
+}
+
+/** Tech stack check: entries are already known to be technologies, so casing is ignored. */
+function stackHasKeyword(techStack: string[], terms: string[]): boolean {
+  return techStack.some((item) => terms.some((t) => containsToken(item, t, true)));
+}
+
+/** Keyword points at which a project reaches ~63% of the keyword score (about 3 strong matches). */
+const KEYWORD_SCORE_SCALE = 45;
+
 function scoreCaseAgainstJd(
   project: BankProject,
   projectCase: ProjectCase,
-  jdKeywords: Array<{ label: string; weight: number; inExperience: boolean }>,
+  jdKeywords: JdKeyword[],
   jdDomains: Context[],
   format = DEFAULT_RESUME_FORMAT
 ): {
   evalObj: RankedProjectCaseEvaluation;
-  bulletScores: BulletKeywordScore[];
+  signals: CaseSignals;
   matchedKeywords: string[];
   gapHits: number;
+  /** Unrounded score, used to break ties between equal displayed scores. */
+  rawScore: number;
 } {
   const footprint = measureProjectCaseFootprint(projectCase.bullets, format, {
     isFirstProject: true,
   });
 
-  const combinedText = `${project.name} ${project.meta} ${projectCase.techStack.join(" ")} ${projectCase.bullets
-    .map((b) => plainText(b.text))
-    .join(" ")}`;
-
-  const caseTags =
-    project.tags && project.tags.length > 0
-      ? project.tags
-      : inferDomainTags(combinedText, projectCase.techStack);
+  const headerText = `${project.name} ${project.meta}`;
+  const bodyText = projectCase.bullets.map((b) => plainText(b.text)).join(" \n ");
+  const combinedText = `${headerText} ${projectCase.techStack.join(" ")} ${bodyText}`;
 
   const matchedKeywords: string[] = [];
+  const headerKeywords: string[] = [];
   let kwPoints = 0;
   let gapHits = 0;
 
   for (const kw of jdKeywords) {
-    const hitInTech = projectCase.techStack.some((t) => containsPhrase(t, kw.label));
-    const hitInBody = containsPhrase(combinedText, kw.label);
-    if (hitInTech || hitInBody) {
+    const hitInTech = stackHasKeyword(projectCase.techStack, kw.terms);
+    const hitInHeader = hitInTech || mentionsKeyword(headerText, kw.terms);
+    if (hitInHeader) headerKeywords.push(kw.label);
+    if (hitInHeader || mentionsKeyword(bodyText, kw.terms)) {
       matchedKeywords.push(kw.label);
       const base = (hitInTech ? 11 : 8.5) * kw.weight;
       const gapBonus = kw.inExperience ? 0 : 4.5 * kw.weight;
@@ -78,6 +263,12 @@ function scoreCaseAgainstJd(
       if (!kw.inExperience) gapHits++;
     }
   }
+
+  // Canonical labels are included so "k8s" signals the same domain as "Kubernetes"
+  const caseTags =
+    project.tags && project.tags.length > 0
+      ? project.tags
+      : inferDomainTags(`${combinedText} ${matchedKeywords.join(" ")}`, projectCase.techStack);
 
   // Domain alignment bonus
   const overlapDomains = caseTags.filter(
@@ -98,7 +289,7 @@ function scoreCaseAgainstJd(
     const bMatched: string[] = [];
     let bScore = 0;
     for (const kw of jdKeywords) {
-      if (containsPhrase(plain, kw.label)) {
+      if (mentionsKeyword(plain, kw.terms)) {
         bMatched.push(kw.label);
         bScore += (kw.inExperience ? 6 : 9) * kw.weight;
       }
@@ -111,8 +302,9 @@ function scoreCaseAgainstJd(
     };
   });
 
-  // Normalize to clean 12..98 scale
-  const rawScore = 18 + Math.min(62, kwPoints) + Math.min(20, Math.max(-10, domainPoints));
+  // Diminishing returns instead of a hard cap, so a broader match always outranks a partial one
+  const keywordScore = 62 * (1 - Math.exp(-kwPoints / KEYWORD_SCORE_SCALE));
+  const rawScore = 18 + keywordScore + Math.min(20, Math.max(-10, domainPoints));
   const score = Math.max(10, Math.min(98, Math.round(rawScore)));
 
   const optionalBulletCount = projectCase.bullets.filter((b) => b.optional).length;
@@ -132,9 +324,10 @@ function scoreCaseAgainstJd(
       mandatoryHeightPt: footprint.mandatoryHeightPt,
       optionalBulletCount,
     },
-    bulletScores,
+    signals: { bulletScores, headerKeywords },
     matchedKeywords,
     gapHits,
+    rawScore,
   };
 }
 
@@ -164,7 +357,16 @@ interface PackVariant {
   excludedOptionalBulletIds: string[];
   heightPt: number;
   value: number;
-  coveredKeywords: string[];
+  coveredKeywords: Set<string>;
+}
+
+/** Packing value of covering one full-weight JD keyword not covered by another picked project. */
+const COVERAGE_POINTS = 3;
+const MAX_UTILIZATION_POINTS = 4;
+
+/** Discounts weak projects so several loose matches cannot crowd out one strong match. */
+function relevanceValue(score: number): number {
+  return score * (0.35 + 0.65 * (score / 100));
 }
 
 /**
@@ -177,19 +379,18 @@ export function packProjectsIntoBudget(
   projectBank: BankProject[],
   baseResume: MasterResume,
   freePointsBudget: number,
-  options?: { maxProjects?: number; bulletScoresByCaseKey?: Map<string, BulletKeywordScore[]> }
+  options?: PackProjectsOptions
 ): ProjectSelectionEntry[] {
   if (rankedProjects.length === 0 || freePointsBudget <= 8) {
     return [];
   }
 
   const fmt = baseResume.format ?? DEFAULT_RESUME_FORMAT;
-  const metrics = getResumeLayoutMetrics(fmt);
   const entryGapPt = fmt.entryStyle.entrySpacingPt;
   const maxProjects = Math.min(options?.maxProjects ?? 4, rankedProjects.length);
   const bankById = new Map(projectBank.map((p) => [p.id, p]));
 
-  // Consider top 9 ranked projects to keep exact branch-and-bound instant (< 2ms)
+  // Consider top 9 ranked projects to keep exact branch-and-bound fast
   const pool = rankedProjects.slice(0, 9);
   const variantsPerProject: PackVariant[][] = [];
 
@@ -206,11 +407,12 @@ export function packProjectsIntoBudget(
 
       const isRecommendedCase = cEval.caseId === ranked.recommendedCaseId;
       const caseBonus = isRecommendedCase ? 6 : 0;
-      const baseValue = ranked.score * 0.65 + cEval.score * 0.35 + caseBonus;
+      const baseValue = relevanceValue(ranked.score * 0.65 + cEval.score * 0.35) + caseBonus;
 
       const optionalBullets = caseObj.bullets.filter((b) => b.optional);
+      const signals = options?.signalsByCaseKey?.get(`${bp.id}:${caseObj.id}`);
       const bScores =
-        options?.bulletScoresByCaseKey?.get(`${bp.id}:${caseObj.id}`) ??
+        signals?.bulletScores ??
         caseObj.bullets.map((b) => ({
           bulletId: b.id,
           optional: Boolean(b.optional),
@@ -253,20 +455,29 @@ export function packProjectsIntoBudget(
           excludedOptionalBulletIds: excluded,
           heightPt: fp.totalHeightPt,
           value: Number((baseValue + keptOptionalBonus + keptOptionalCount * 0.5).toFixed(2)),
-          coveredKeywords: cEval.matchedKeywords.map((k) => k.toLowerCase()),
+          // Only credit keywords a reader still sees once the excluded bullets are gone
+          coveredKeywords: new Set(
+            signals
+              ? [
+                  ...signals.headerKeywords,
+                  ...signals.bulletScores
+                    .filter((b) => !excluded.includes(b.bulletId))
+                    .flatMap((b) => b.matchedKeywords),
+                ]
+              : cEval.matchedKeywords
+          ),
         });
       }
     }
 
-    // Prune strictly dominated variants (same/higher height AND lower/equal value)
+    // Drop variants that another variant beats on height and value without losing coverage
     projectVariants.sort((a, b) => a.heightPt - b.heightPt || b.value - a.value);
     const pareto: PackVariant[] = [];
-    let bestValSoFar = -Infinity;
     for (const v of projectVariants) {
-      if (v.value > bestValSoFar + 0.01) {
-        pareto.push(v);
-        bestValSoFar = v.value;
-      }
+      const dominated = pareto.some(
+        (u) => u.value >= v.value && [...v.coveredKeywords].every((k) => u.coveredKeywords.has(k))
+      );
+      if (!dominated) pareto.push(v);
     }
 
     if (pareto.length > 0) {
@@ -278,29 +489,38 @@ export function packProjectsIntoBudget(
   let bestPicked: PackVariant[] = [];
   const budgetCap = freePointsBudget + 0.5;
 
-  const evaluateCombo = (picked: PackVariant[], usedPt: number): number => {
-    let score = 0;
-    const uniqueKws = new Set<string>();
-    for (const v of picked) {
-      score += v.value;
-      for (const kw of v.coveredKeywords) uniqueKws.add(kw);
-    }
-    // Reward covering distinct JD keywords across projects
-    score += uniqueKws.size * 2.5;
-    // Slight preference for utilizing available page space well without cramming
-    const utilization = Math.min(1, usedPt / Math.max(1, freePointsBudget));
-    score += utilization * 4;
-    return score;
-  };
+  const coverageValue = (kw: string): number =>
+    (options?.keywordWeights?.get(kw) ?? 1) * COVERAGE_POINTS;
 
-  // Precompute max possible value suffix for branch-and-bound pruning
-  const maxValPerProj = variantsPerProject.map((vs) =>
-    vs.reduce((m, v) => Math.max(m, v.value), 0)
+  // Most each project could add on its own, then the best total from any `slots` projects at or
+  // after `idx`, for branch-and-bound pruning
+  const maxGainPerProj = variantsPerProject.map((vs) =>
+    vs.reduce((max, v) => {
+      let gain = v.value;
+      for (const kw of v.coveredKeywords) gain += coverageValue(kw);
+      return Math.max(max, gain);
+    }, 0)
   );
+  const optimisticGain = maxGainPerProj.map((_, idx) => {
+    const totals = [0];
+    for (const gain of maxGainPerProj.slice(idx).sort((x, y) => y - x)) {
+      totals.push(totals[totals.length - 1] + gain);
+    }
+    return totals;
+  });
 
-  const dfs = (idx: number, picked: PackVariant[], usedPt: number) => {
+  // `content` is project value plus a reward for each distinct JD keyword in `covered`
+  const dfs = (
+    idx: number,
+    picked: PackVariant[],
+    usedPt: number,
+    content: number,
+    covered: Set<string>
+  ) => {
     if (picked.length > 0) {
-      const totalScore = evaluateCombo(picked, usedPt);
+      // Slight preference for using the available page space well
+      const utilization = Math.min(1, usedPt / Math.max(1, freePointsBudget));
+      const totalScore = content + utilization * MAX_UTILIZATION_POINTS;
       if (totalScore > bestScore) {
         bestScore = totalScore;
         bestPicked = [...picked];
@@ -310,36 +530,34 @@ export function packProjectsIntoBudget(
       return;
     }
 
-    // Upper-bound prune
-    const slotsLeft = maxProjects - picked.length;
-    let optimisticAdd = 0;
-    const remMax = maxValPerProj.slice(idx).sort((a, b) => b - a);
-    for (let i = 0; i < Math.min(slotsLeft, remMax.length); i++) {
-      optimisticAdd += remMax[i] + 12;
-    }
-    const currentBase = picked.reduce((s, v) => s + v.value, 0) + 4;
-    if (currentBase + optimisticAdd <= bestScore) {
+    const totals = optimisticGain[idx];
+    const optimisticAdd = totals[Math.min(maxProjects - picked.length, totals.length - 1)];
+    if (content + optimisticAdd + MAX_UTILIZATION_POINTS <= bestScore) {
       return;
     }
 
-    const gapNeeded = picked.length > 0 ? entryGapPt : 0;
-    const variants = variantsPerProject[idx];
-
     // Branch 1: pick one variant of project `idx`
-    for (const v of variants) {
+    const gapNeeded = picked.length > 0 ? entryGapPt : 0;
+    for (const v of variantsPerProject[idx]) {
       const nextPt = usedPt + gapNeeded + v.heightPt;
-      if (nextPt <= budgetCap) {
-        picked.push(v);
-        dfs(idx + 1, picked, nextPt);
-        picked.pop();
+      if (nextPt > budgetCap) continue;
+      const nextCovered = new Set(covered);
+      let nextContent = content + v.value;
+      for (const kw of v.coveredKeywords) {
+        if (nextCovered.has(kw)) continue;
+        nextCovered.add(kw);
+        nextContent += coverageValue(kw);
       }
+      picked.push(v);
+      dfs(idx + 1, picked, nextPt, nextContent, nextCovered);
+      picked.pop();
     }
 
     // Branch 2: skip project `idx`
-    dfs(idx + 1, picked, usedPt);
+    dfs(idx + 1, picked, usedPt, content, covered);
   };
 
-  dfs(0, [], 0);
+  dfs(0, [], 0, 0, new Set());
 
   // Order final selection by highest JD relevance score descending
   const rankIndexById = new Map(rankedProjects.map((r, i) => [r.projectId, i]));
@@ -347,9 +565,6 @@ export function packProjectsIntoBudget(
     if (b.projectScore !== a.projectScore) return b.projectScore - a.projectScore;
     return (rankIndexById.get(a.projectId) ?? 99) - (rankIndexById.get(b.projectId) ?? 99);
   });
-
-  // Sanity guard: if spacing made total marginally overflow due to rounding, verify against metrics
-  void metrics;
 
   return bestPicked.map((v) => ({
     projectId: v.projectId,
@@ -367,6 +582,16 @@ export function recommendProjectsForJd(
   projectBank: BankProject[],
   options: ProjectPickerOptions = {}
 ): ProjectRecommendationRun {
+  return scoreAndPackProjects(jobDescription, baseResume, projectBank, options).run;
+}
+
+/** Also returns the packing inputs so the LLM path trims bullets by the same relevance scores. */
+function scoreAndPackProjects(
+  jobDescription: string,
+  baseResume: MasterResume,
+  projectBank: BankProject[],
+  options: ProjectPickerOptions
+): { run: ProjectRecommendationRun; packOptions: PackProjectsOptions } {
   const fmt = baseResume.format ?? DEFAULT_RESUME_FORMAT;
   const reservedMalleableLines = Math.max(
     0,
@@ -384,68 +609,41 @@ export function recommendProjectsForJd(
 
   if (projectBank.length === 0) {
     return {
-      rankedProjects: [],
-      recommendedEntries: [],
-      budget: {
-        malleableLinesReserved: reservedMalleableLines,
-        freeLinesWithMalleable: emptyBudget.freeLinesWithMalleable,
-        freeLinesWithoutMalleable: emptyBudget.freeLinesWithoutMalleable,
-        recommendedUsedLines: 0,
-        exceedsOnePage: emptyBudget.exceedsOnePage,
+      run: {
+        rankedProjects: [],
+        recommendedEntries: [],
+        budget: {
+          malleableLinesReserved: reservedMalleableLines,
+          freeLinesWithMalleable: emptyBudget.freeLinesWithMalleable,
+          freeLinesWithoutMalleable: emptyBudget.freeLinesWithoutMalleable,
+          recommendedUsedLines: 0,
+          exceedsOnePage: emptyBudget.exceedsOnePage,
+        },
+        source: "deterministic",
       },
-      source: "deterministic",
+      packOptions: {},
     };
   }
 
-  // Evaluate which JD keywords are already present in Work Experience alone
-  const experienceOnlyResume: MasterResume = {
-    ...baseResume,
-    projects: [],
-  };
-  const expMatch = matchJobDescriptionWithResume(jobDescription, experienceOnlyResume);
-  const inExperienceLower = new Set(
-    expMatch.matched
-      .filter((m) => m.foundIn.includes("experience"))
-      .map((m) => m.name.toLowerCase())
-  );
-
-  const weightedMap = extractWeightedJdKeywords(jobDescription);
-  const jdKeywordsMap = new Map<string, { label: string; weight: number; inExperience: boolean }>();
-
-  for (const item of [...expMatch.matched, ...expMatch.missing]) {
-    const key = item.name.toLowerCase();
-    jdKeywordsMap.set(key, {
-      label: item.name,
-      weight: item.weight ?? 0.7,
-      inExperience: inExperienceLower.has(key),
-    });
-  }
-  for (const [k, v] of weightedMap.entries()) {
-    if (!jdKeywordsMap.has(k)) {
-      jdKeywordsMap.set(k, {
-        label: v.label,
-        weight: v.weight,
-        inExperience: inExperienceLower.has(k) || inExperienceLower.has(v.label.toLowerCase()),
-      });
-    }
-  }
-  const jdKeywords = Array.from(jdKeywordsMap.values());
+  const jdKeywords = buildJdKeywords(jobDescription, baseResume, projectBank);
   const jdDomains = inferDomainTags(jobDescription).filter((d): d is Context => d !== "general");
 
-  const bulletScoresByCaseKey = new Map<string, BulletKeywordScore[]>();
+  const signalsByCaseKey = new Map<string, CaseSignals>();
+  const rawScoreByProjectId = new Map<string, number>();
   const rankedProjects: RankedBankProject[] = projectBank.map((project) => {
     const caseResults = project.cases.map((c) => {
       const res = scoreCaseAgainstJd(project, c, jdKeywords, jdDomains, fmt);
-      bulletScoresByCaseKey.set(`${project.id}:${c.id}`, res.bulletScores);
+      signalsByCaseKey.set(`${project.id}:${c.id}`, res.signals);
       return res;
     });
 
     caseResults.sort((a, b) => {
-      if (b.evalObj.score !== a.evalObj.score) return b.evalObj.score - a.evalObj.score;
+      if (b.rawScore !== a.rawScore) return b.rawScore - a.rawScore;
       return a.evalObj.fullHeightPt - b.evalObj.fullHeightPt;
     });
 
     const best = caseResults[0];
+    rawScoreByProjectId.set(project.id, best.rawScore);
     const projectTags =
       project.tags && project.tags.length > 0
         ? project.tags
@@ -472,17 +670,23 @@ export function recommendProjectsForJd(
     };
   });
 
-  rankedProjects.sort((a, b) => b.score - a.score);
+  rankedProjects.sort(
+    (a, b) =>
+      (rawScoreByProjectId.get(b.projectId) ?? b.score) -
+      (rawScoreByProjectId.get(a.projectId) ?? a.score)
+  );
 
+  const packOptions: PackProjectsOptions = {
+    maxProjects: options.maxProjectsToPack ?? 4,
+    signalsByCaseKey,
+    keywordWeights: new Map(jdKeywords.map((kw) => [kw.label, kw.weight])),
+  };
   const recommendedEntries = packProjectsIntoBudget(
     rankedProjects,
     projectBank,
     baseResume,
     emptyBudget.freePointsWithMalleable,
-    {
-      maxProjects: options.maxProjectsToPack ?? 4,
-      bulletScoresByCaseKey,
-    }
+    packOptions
   );
 
   const bankWrapper: ProjectBankStoreData = {
@@ -498,17 +702,37 @@ export function recommendProjectsForJd(
   });
 
   return {
-    rankedProjects,
-    recommendedEntries,
-    budget: {
-      malleableLinesReserved: reservedMalleableLines,
-      freeLinesWithMalleable: emptyBudget.freeLinesWithMalleable,
-      freeLinesWithoutMalleable: emptyBudget.freeLinesWithoutMalleable,
-      recommendedUsedLines: packedBudget.projectsUsedLines,
-      exceedsOnePage: packedBudget.exceedsOnePage,
+    run: {
+      rankedProjects,
+      recommendedEntries,
+      budget: {
+        malleableLinesReserved: reservedMalleableLines,
+        freeLinesWithMalleable: emptyBudget.freeLinesWithMalleable,
+        freeLinesWithoutMalleable: emptyBudget.freeLinesWithoutMalleable,
+        recommendedUsedLines: packedBudget.projectsUsedLines,
+        exceedsOnePage: packedBudget.exceedsOnePage,
+      },
+      source: "deterministic",
     },
-    source: "deterministic",
+    packOptions,
   };
+}
+
+const MAX_PICKER_PROMPT_CHARS = 15500;
+
+/** Shortens a long JD while keeping its requirements, which often sit below the company intro. */
+function condenseJobDescription(jobDescription: string, maxChars: number): string {
+  const jd = jobDescription.trim();
+  if (jd.length <= maxChars) return jd;
+  const { generalSection, requiredSection, preferredSection } = segmentJobDescription(jd);
+  if (!requiredSection && !preferredSection) return jd.slice(0, maxChars);
+
+  const required = requiredSection.trim().slice(0, Math.floor(maxChars * 0.55));
+  const preferred = preferredSection.trim().slice(0, Math.floor(maxChars * 0.2));
+  const intro = generalSection
+    .trim()
+    .slice(0, Math.max(0, maxChars - required.length - preferred.length - 4));
+  return [intro, required, preferred].filter(Boolean).join("\n\n");
 }
 
 interface LlmProjectRankingItem {
@@ -551,7 +775,7 @@ export async function recommendProjectsForJdAsync(
   projectBank: BankProject[],
   options: ProjectPickerOptions & { completer?: Completer; timeoutMs?: number } = {}
 ): Promise<ProjectRecommendationRun> {
-  const deterministic = recommendProjectsForJd(
+  const { run: deterministic, packOptions } = scoreAndPackProjects(
     jobDescription,
     baseResume,
     projectBank,
@@ -571,13 +795,16 @@ export async function recommendProjectsForJdAsync(
   });
 
   // Build compact, token-efficient user prompt listing every Bank project & Case
-  const jdSnippet = jobDescription.trim().slice(0, 3200);
+  const jdSnippet = condenseJobDescription(jobDescription, 3200);
   const expSummary = baseResume.experience
     .slice(0, 4)
     .map((j) => `- ${j.title} at ${j.company}`)
     .join("\n");
 
-  const projectsBlock = projectBank
+  // Strongest first, so an oversized bank loses its weakest projects rather than its newest
+  const rankById = new Map(deterministic.rankedProjects.map((r, i) => [r.projectId, i]));
+  const projectBlocks = [...projectBank]
+    .sort((a, b) => (rankById.get(a.id) ?? 0) - (rankById.get(b.id) ?? 0))
     .map((p) => {
       const caseLines = p.cases
         .map((c) => {
@@ -589,10 +816,9 @@ export async function recommendProjectsForJdAsync(
         })
         .join("\n");
       return `Project id="${p.id}" name="${p.name}" (${p.meta || "Project"}):\n${caseLines}`;
-    })
-    .join("\n\n");
+    });
 
-  const userPrompt = `Available space for Projects section on Page 1: ${emptyBudget.freeLinesWithMalleable} lines (with ${reservedMalleableLines} malleable Experience line(s) reserved) or ${emptyBudget.freeLinesWithoutMalleable} lines without malleable lines.
+  const promptHeader = `Available space for Projects section on Page 1: ${emptyBudget.freeLinesWithMalleable} lines (with ${reservedMalleableLines} malleable Experience line(s) reserved) or ${emptyBudget.freeLinesWithoutMalleable} lines without malleable lines.
 
 Candidate Work Experience (context only):
 ${expSummary || "- n/a"}
@@ -600,8 +826,13 @@ ${expSummary || "- n/a"}
 Job Description:
 ${jdSnippet}
 
-Project Bank (evaluate EVERY project):
-${projectsBlock}`.slice(0, 15500);
+Project Bank (evaluate EVERY project):`;
+
+  let userPrompt = promptHeader;
+  for (const block of projectBlocks) {
+    if (userPrompt.length + block.length + 2 > MAX_PICKER_PROMPT_CHARS) break;
+    userPrompt += `\n\n${block}`;
+  }
 
   try {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -668,7 +899,7 @@ ${projectsBlock}`.slice(0, 15500);
       projectBank,
       baseResume,
       emptyBudget.freePointsWithMalleable,
-      { maxProjects: options.maxProjectsToPack ?? 4 }
+      packOptions
     );
 
     const bankWrapper: ProjectBankStoreData = {
