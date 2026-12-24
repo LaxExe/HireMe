@@ -441,6 +441,10 @@ export interface ProjectSpaceBudget {
   freeLinesWithoutMalleable: number;
   /** Vertical points used by currently selected projects (0 when no projects selected). */
   projectsEntriesUsedPt: number;
+  /** Vertical points permanently occupied by non-selectable (pinned) projects on this resume. */
+  pinnedProjectsUsedPt: number;
+  /** Line equivalents permanently occupied by non-selectable (pinned) projects on this resume. */
+  pinnedProjectsUsedLines: number;
   /** Total vertical points used by the Projects section (heading + entries). */
   projectsTotalUsedPt: number;
   /** Selected project entries height in line equivalents (excluding section heading). */
@@ -477,6 +481,7 @@ export function measureProjectSpaceBudget(
   baseResumeWithoutMalleable: MasterResume,
   options?: {
     selectedProjects?: Project[];
+    pinnedProjects?: Project[];
     reservedMalleableLines?: number;
     activeMalleableLines?: number;
   }
@@ -516,6 +521,16 @@ export function measureProjectSpaceBudget(
     projectsEntriesUsedPt += measureBulletsBlockHeightPt(proj.bullets, m);
   });
 
+  const pinnedList = options?.pinnedProjects ?? [];
+  let pinnedProjectsUsedPt = 0;
+  pinnedList.forEach((proj, idx) => {
+    if (idx > 0) pinnedProjectsUsedPt += m.fmt.entryStyle.entrySpacingPt;
+    pinnedProjectsUsedPt += m.projectHeaderRowPt;
+    pinnedProjectsUsedPt += measureBulletsBlockHeightPt(proj.bullets, m);
+  });
+  // If pinned projects exist, any additional selectable project placed after them incurs one inter-project gap
+  const pinnedGapReservePt = pinnedList.length > 0 ? m.fmt.entryStyle.entrySpacingPt : 0;
+
   const projectsHeadingPt = m.sectionHeadingPt;
   const projectsTotalUsedPt =
     projectsList.length > 0 ? projectsHeadingPt + projectsEntriesUsedPt : 0;
@@ -523,8 +538,13 @@ export function measureProjectSpaceBudget(
   const malleableReservePt = reservedMalleableLines * m.lineUnitPt;
   const activeMalleablePt = activeMalleableLines * m.lineUnitPt;
 
-  // Free space for project entries (after accounting for the PROJECTS section heading)
-  const rawFreeWithoutMalleable = m.availableHeightPt - nonProjectsUsedPt - projectsHeadingPt;
+  // Free space for selectable project entries (after accounting for the PROJECTS heading and any pinned projects)
+  const rawFreeWithoutMalleable =
+    m.availableHeightPt -
+    nonProjectsUsedPt -
+    projectsHeadingPt -
+    pinnedProjectsUsedPt -
+    pinnedGapReservePt;
   const rawFreeWithMalleable = rawFreeWithoutMalleable - malleableReservePt;
 
   const freePointsWithoutMalleable = Number(rawFreeWithoutMalleable.toFixed(2));
@@ -573,6 +593,8 @@ export function measureProjectSpaceBudget(
     freePointsWithoutMalleable,
     freeLinesWithoutMalleable,
     projectsEntriesUsedPt: Number(projectsEntriesUsedPt.toFixed(2)),
+    pinnedProjectsUsedPt: Number(pinnedProjectsUsedPt.toFixed(2)),
+    pinnedProjectsUsedLines: Number((pinnedProjectsUsedPt / m.lineUnitPt).toFixed(1)),
     projectsTotalUsedPt: Number(projectsTotalUsedPt.toFixed(2)),
     projectsUsedLines,
     activeMalleableLines,

@@ -60,6 +60,8 @@ export interface Project {
   /** Optional linkage to a Shared Project Bank project and Case. */
   bankProjectId?: string;
   bankCaseId?: string;
+  /** When false, this project is pinned on the resume (not swappable by AI Pick). Defaults to true. */
+  selectable?: boolean;
 }
 
 export interface ProjectCase {
@@ -391,6 +393,8 @@ export interface MasterResume {
   };
   /** User-defined default 1-line malleable bullets keyed by normalized company/container name or id, shared across all job applications. */
   defaultMalleableByContainer?: Record<string, string>;
+  /** Per-resume list of Project / BankProject IDs marked non-selectable (pinned if on resume, excluded from AI Pick if off resume). */
+  nonSelectableProjectIds?: string[];
   contact: Contact;
   education: Education[];
   skills: SkillCategory[];
@@ -422,6 +426,76 @@ export function hasResumeSection(resume: MasterResume, key: ResumeSectionKey): b
   if (count > 0) return true;
   if (resume.sections) return resume.sections.includes(key);
   return key === "contact";
+}
+
+/**
+ * Returns whether a project is selectable (swappable / AI-Pick eligible) for a specific resume.
+ * Defaults to `true` (opt-out) when not explicitly marked non-selectable.
+ */
+export function isProjectSelectableForResume(
+  resume: MasterResume | null | undefined,
+  projectId: string
+): boolean {
+  if (!resume || !projectId) return true;
+  if (resume.nonSelectableProjectIds?.includes(projectId)) return false;
+  const onResume = (resume.projects || []).find(
+    (p) => p.id === projectId || p.bankProjectId === projectId
+  );
+  if (onResume && onResume.selectable === false) return false;
+  return true;
+}
+
+/**
+ * Updates a project's per-resume `selectable` state across both `nonSelectableProjectIds`
+ * and any matching entry in `resume.projects`.
+ */
+export function setProjectSelectableForResume(
+  resume: MasterResume,
+  projectId: string,
+  selectable: boolean
+): Pick<MasterResume, "projects" | "nonSelectableProjectIds"> {
+  const currentNonSelectable = new Set(resume.nonSelectableProjectIds ?? []);
+  const matchingOnResume = (resume.projects || []).find(
+    (p) => p.id === projectId || p.bankProjectId === projectId
+  );
+
+  const relatedIds = new Set<string>([projectId]);
+  if (matchingOnResume) {
+    relatedIds.add(matchingOnResume.id);
+    if (matchingOnResume.bankProjectId) relatedIds.add(matchingOnResume.bankProjectId);
+  }
+
+  for (const id of relatedIds) {
+    if (selectable) currentNonSelectable.delete(id);
+    else currentNonSelectable.add(id);
+  }
+
+  const nextProjects = (resume.projects || []).map((p) => {
+    if (p.id === projectId || p.bankProjectId === projectId) {
+      return { ...p, selectable };
+    }
+    return p;
+  });
+
+  return {
+    projects: nextProjects,
+    nonSelectableProjectIds: Array.from(currentNonSelectable),
+  };
+}
+
+/**
+ * Returns all projects currently on `resume` that are marked non-selectable (pinned).
+ */
+export function getPinnedProjectsForResume(resume: MasterResume | null | undefined): Project[] {
+  if (!resume || !Array.isArray(resume.projects)) return [];
+  return resume.projects.filter((p) => {
+    if (p.selectable === false) return true;
+    const id = p.bankProjectId || p.id;
+    return Boolean(
+      resume.nonSelectableProjectIds?.includes(id) ||
+        resume.nonSelectableProjectIds?.includes(p.id)
+    );
+  });
 }
 
 export function emptyResume(meta?: { id?: string; name?: string }): MasterResume {

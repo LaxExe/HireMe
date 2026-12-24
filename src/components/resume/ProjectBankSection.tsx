@@ -9,6 +9,7 @@ import {
   ExternalLink,
   GripVertical,
   Layers,
+  Lock,
   Pencil,
   Plus,
   Trash2,
@@ -16,6 +17,8 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_RESUME_FORMAT,
+  getPinnedProjectsForResume,
+  isProjectSelectableForResume,
   type BankProject,
   type MasterResume,
   type Project,
@@ -49,6 +52,7 @@ const bankProjectMetaFields = (p?: BankProject) => [
 function BankProjectCard({
   project,
   isIncluded,
+  isSelectable,
   activeSetName,
   activeCaseIdFromParent,
   format,
@@ -60,12 +64,14 @@ function BankProjectCard({
   onDrop,
   onDragEnd,
   onToggleIncluded,
+  onToggleSelectable,
   onChangeProject,
   onSelectCase,
   onDeleteProject,
 }: {
   project: BankProject;
   isIncluded: boolean;
+  isSelectable: boolean;
   activeSetName?: string;
   activeCaseIdFromParent?: string;
   format: typeof DEFAULT_RESUME_FORMAT;
@@ -77,6 +83,7 @@ function BankProjectCard({
   onDrop: (e: React.DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
   onToggleIncluded: (caseId: string) => void;
+  onToggleSelectable?: () => void;
   onChangeProject: (next: BankProject, activeCaseId: string) => void;
   onSelectCase: (caseId: string) => void;
   onDeleteProject: () => void;
@@ -299,7 +306,32 @@ function BankProjectCard({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-shrink-0">
+          <div className="flex items-center gap-1.5 flex-shrink-0 flex-wrap">
+            {onToggleSelectable && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isSelectable}
+                onClick={onToggleSelectable}
+                title={
+                  isSelectable
+                    ? "Selectable: AI Pick can choose this project and counts its lines in the selectable pool"
+                    : isIncluded
+                    ? "Pinned: stays fixed on this resume and excluded from AI Pick swapping"
+                    : "Not selectable: excluded from AI Pick for this resume"
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-mono text-[10px] font-medium border active:scale-95 transition-all cursor-pointer ${
+                  isSelectable
+                    ? "bg-white text-neutral-700 border-[#ebebeb] hover:border-neutral-400 hover:text-neutral-900"
+                    : "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100/70"
+                }`}
+              >
+                {!isSelectable && <Lock className="w-2.5 h-2.5" />}
+                <span>
+                  {isSelectable ? "Selectable" : isIncluded ? "Pinned" : "Not Selectable"}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               role="switch"
@@ -551,12 +583,14 @@ export default function ProjectBankSection({
   known,
   onChangeBank,
   onChangeResumeProjects,
+  onToggleProjectSelectable,
 }: {
   bank: ProjectBankStoreData;
   activeResume: MasterResume;
   known: string[];
   onChangeBank: (next: ProjectBankStoreData) => void;
   onChangeResumeProjects: (nextProjects: Project[]) => void;
+  onToggleProjectSelectable?: (projectId: string, selectable: boolean) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [draggedProjId, setDraggedProjId] = useState<string | null>(null);
@@ -574,12 +608,18 @@ export default function ProjectBankSection({
     [bank.presets, bank.activePresetId]
   );
 
+  const pinnedProjects = useMemo(
+    () => getPinnedProjectsForResume(activeResume),
+    [activeResume]
+  );
+
   const budget = useMemo(
     () =>
       measureProjectSpaceBudget(activeResume, {
         selectedProjects: activeResume.projects,
+        pinnedProjects,
       }),
-    [activeResume]
+    [activeResume, pinnedProjects]
   );
 
   const onResumeMap = useMemo(() => {
@@ -946,18 +986,23 @@ export default function ProjectBankSection({
             <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-700">
               On resume: {budget.projectsUsedLines}L
             </span>
+            {budget.pinnedProjectsUsedLines > 0 && (
+              <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                Pinned: {budget.pinnedProjectsUsedLines}L
+              </span>
+            )}
             {budget.malleableLinesReserved > 0 ? (
               <>
                 <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-600">
-                  With malleable ({budget.malleableLinesReserved}L): {budget.freeLinesWithMalleable}L space
+                  Selectable space ({budget.malleableLinesReserved}L mall.): {budget.freeLinesWithMalleable}L
                 </span>
                 <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-600">
-                  Without malleable: {budget.freeLinesWithoutMalleable}L space
+                  Without malleable: {budget.freeLinesWithoutMalleable}L
                 </span>
               </>
             ) : (
               <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-600">
-                Available space: {budget.freeLinesWithoutMalleable}L
+                Selectable space: {budget.freeLinesWithoutMalleable}L
               </span>
             )}
           </div>
@@ -1127,6 +1172,7 @@ export default function ProjectBankSection({
         const presetEntry = activePreset ? activePresetEntryByProjectId.get(bp.id) : undefined;
         const matchedOnResume = onResumeMap.get(bp.id);
         const isIncluded = activePreset ? Boolean(presetEntry) : Boolean(matchedOnResume);
+        const isSelectable = isProjectSelectableForResume(activeResume, bp.id);
         const activeCaseIdFromParent = activePreset
           ? presetEntry?.caseId || bp.defaultCaseId
           : matchedOnResume?.bankCaseId || bp.defaultCaseId;
@@ -1136,6 +1182,7 @@ export default function ProjectBankSection({
             key={bp.id}
             project={bp}
             isIncluded={isIncluded}
+            isSelectable={isSelectable}
             activeSetName={activePreset?.name}
             activeCaseIdFromParent={activeCaseIdFromParent}
             format={fmt}
@@ -1161,6 +1208,11 @@ export default function ProjectBankSection({
               setDropTargetProjId(null);
             }}
             onToggleIncluded={(caseId) => handleToggleIncluded(bp, caseId)}
+            onToggleSelectable={
+              onToggleProjectSelectable
+                ? () => onToggleProjectSelectable(bp.id, !isSelectable)
+                : undefined
+            }
             onChangeProject={(next, caseId) => handleChangeBankProject(next, caseId)}
             onSelectCase={(caseId) => handleSelectCase(bp, caseId)}
             onDeleteProject={() => handleDeleteBankProject(bp)}

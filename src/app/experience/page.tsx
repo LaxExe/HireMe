@@ -17,6 +17,7 @@ import {
   getOrderedResumeSections,
   hasResumeSection,
   reorderResumeSections,
+  setProjectSelectableForResume,
   type MasterResume,
   type OrderableResumeSectionKey,
   type ProjectBankStoreData,
@@ -653,6 +654,11 @@ export default function ExperiencePage() {
                             saveProjectBank(user.uid, nextBank);
                           }}
                           onChangeResumeProjects={(projects) => update({ projects })}
+                          onToggleProjectSelectable={(projectId, selectable) =>
+                            update(
+                              setProjectSelectableForResume(activeResume, projectId, selectable)
+                            )
+                          }
                         />
                       );
                     } else if (hasResumeSection(activeResume, "projects")) {

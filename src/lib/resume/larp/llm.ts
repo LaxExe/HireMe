@@ -229,14 +229,15 @@ export const apiCompleter: Completer = async (p) => {
 export const JUDGE_SYSTEM = `You rate resume bullet edits. For each candidate, rate 1-5 how much it reads like something the author originally wrote: 5 = seamless and natural, 1 = obviously bolted on or awkward. Judge wording only. Output JSON only: {"scores":[n,...]} in the same order as the candidates.`;
 
 export const PROJECT_PICKER_SYSTEM = `You are a technical hiring manager evaluating the candidate's engineering projects (collected across their resumes and Project Bank) for a specific job description.
-Each bullet is marked [M] (mandatory, always kept if the project is selected) or [O] (optional/removable to save space).
+Each bullet is marked [M] (mandatory, always kept if the project is selected) or [O] (optional/removable to save space). Projects marked [PINNED] are always kept on the resume, while all other projects are selectable candidates.
 Rules:
 1. Evaluate EVERY project against the job description's role, domain, and tech stack.
 2. Assign each project a relevance score from 0 to 100 (higher = stronger technical and domain match for this specific job).
 3. Consider how projects combine together to maximize coverage of the job description within the available free line budget on Page 1.
-4. Provide a concise 1-sentence rationale (under 110 chars) explaining why the project fits (or why it ranks lower) for this role.
-5. Only reference exact projectId (and optional bestCaseId if multiple versions are listed) provided in the input. Never invent IDs or projects.
-Output JSON only: {"rankings":[{"projectId":"...","score":88,"rationale":"..."}]}`;
+4. Decide the best display order (top-to-bottom on the resume, strongest/most relevant first) in recommendedOrder, including any [PINNED] projects in their ideal position.
+5. Provide a concise 1-sentence rationale (under 110 chars) explaining why the project fits (or why it ranks lower) for this role.
+6. Only reference exact projectId (and optional bestCaseId if multiple versions are listed) provided in the input. Never invent IDs or projects.
+Output JSON only: {"rankings":[{"projectId":"...","score":88,"rationale":"..."}],"recommendedOrder":["projectId1","projectId2"]}`;
 
 export async function judge(
   complete: Completer,

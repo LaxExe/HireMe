@@ -48,11 +48,12 @@ import {
   type PreviewQueueItem,
 } from "@/lib/resume/previewQueue";
 import { parseMarkup, plainText, uid } from "@/lib/resume/utils";
-import type {
-  MasterResume,
-  ProjectBankStoreData,
-  ProjectPreset,
-  ProjectSelectionEntry,
+import {
+  setProjectSelectableForResume,
+  type MasterResume,
+  type ProjectBankStoreData,
+  type ProjectPreset,
+  type ProjectSelectionEntry,
 } from "@/lib/resume/types";
 import {
   buildCombinedProjectBankFromResumes,
@@ -1714,6 +1715,10 @@ export default function OperationsPage() {
                         };
                         setMatchResult(matchJobDescriptionWithResume(jobDescription.trim(), evalRes));
                       }
+                    }}
+                    onToggleProjectSelectable={(projectId, selectable) => {
+                      const patch = setProjectSelectableForResume(resume, projectId, selectable);
+                      setResume({ ...resume, ...patch });
                     }}
                     onSavePreset={handleSaveProjectPresetFromOperations}
                     title="Step 5 · Recommended Projects & Cases"

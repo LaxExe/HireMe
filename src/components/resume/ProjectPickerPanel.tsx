@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_RESUME_FORMAT,
+  getPinnedProjectsForResume,
+  isProjectSelectableForResume,
   type BankProject,
   type MasterResume,
   type ProjectBankStoreData,
@@ -45,6 +47,7 @@ export interface ProjectPickerPanelProps {
   /** Optional exact page count returned by TeX Live after Visualize PDF on Preview. */
   compiledPdfPageCount?: number | null;
   onChangeSelection: (entries: ProjectSelectionEntry[], presetId: string | null) => void;
+  onToggleProjectSelectable?: (projectId: string, selectable: boolean) => void;
   onSavePreset?: (name: string, entries: ProjectSelectionEntry[]) => void;
   title?: string;
 }
@@ -69,6 +72,7 @@ export default function ProjectPickerPanel({
   activeMalleableLines,
   compiledPdfPageCount,
   onChangeSelection,
+  onToggleProjectSelectable,
   onSavePreset,
   title = "Projects",
 }: ProjectPickerPanelProps) {
@@ -86,13 +90,19 @@ export default function ProjectPickerPanel({
     [bank, selectedEntries]
   );
 
+  const pinnedProjects = useMemo(
+    () => getPinnedProjectsForResume(baseResume),
+    [baseResume]
+  );
+
   const budget = useMemo(
     () =>
       measureProjectSpaceBudget(baseResume, {
         selectedProjects: materializedProjects,
+        pinnedProjects,
         activeMalleableLines,
       }),
-    [baseResume, materializedProjects, activeMalleableLines]
+    [baseResume, materializedProjects, pinnedProjects, activeMalleableLines]
   );
 
   const rankedById = useMemo(() => {
@@ -130,6 +140,21 @@ export default function ProjectPickerPanel({
     }
     return list;
   }, [bank.projects, selectedEntryById, rankedById]);
+
+  const aiOrderByProjectId = useMemo(() => {
+    const map = new Map<string, number>();
+    (recommendation?.recommendedEntries ?? []).forEach((e, idx) => {
+      map.set(e.projectId, idx + 1);
+    });
+    return map;
+  }, [recommendation]);
+
+  const recommendedOrderNames = useMemo(() => {
+    if (!recommendation || recommendation.recommendedEntries.length <= 1) return [];
+    return recommendation.recommendedEntries
+      .map((e) => bankById.get(e.projectId)?.name)
+      .filter((n): n is string => Boolean(n));
+  }, [recommendation, bankById]);
 
   const isAiPickActive = Boolean(
     recommendation &&
@@ -277,20 +302,25 @@ export default function ProjectPickerPanel({
             <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-800 font-medium">
               Selected: {budget.projectsUsedLines}L
             </span>
+            {budget.pinnedProjectsUsedLines > 0 && (
+              <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                Pinned: {budget.pinnedProjectsUsedLines}L
+              </span>
+            )}
             {budget.malleableLinesReserved > 0 ? (
               <>
                 <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-600">
-                  Space w/ malleable ({budget.malleableLinesReserved}L):{" "}
+                  Selectable space ({budget.malleableLinesReserved}L mall.):{" "}
                   <strong className="text-neutral-900">{budget.freeLinesWithMalleable}L</strong>
                 </span>
                 <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-600">
-                  Space w/o malleable:{" "}
+                  Without malleable:{" "}
                   <strong className="text-neutral-900">{budget.freeLinesWithoutMalleable}L</strong>
                 </span>
               </>
             ) : (
               <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-600">
-                Available project space:{" "}
+                Selectable space:{" "}
                 <strong className="text-neutral-900">{budget.freeLinesWithoutMalleable}L</strong>
               </span>
             )}
@@ -426,6 +456,33 @@ export default function ProjectPickerPanel({
               </button>
             ))}
         </div>
+
+        {recommendedOrderNames.length > 1 && (
+          <div className="pt-2 border-t border-[#ebebeb] flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap font-mono text-[10px] text-neutral-600 min-w-0">
+              <span className="uppercase tracking-wider text-neutral-400">AI Order:</span>
+              {recommendedOrderNames.map((name, i) => (
+                <React.Fragment key={`${name}-${i}`}>
+                  {i > 0 && <span className="text-neutral-300">→</span>}
+                  <span className="px-1.5 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-800">
+                    {i + 1}. {name}
+                  </span>
+                </React.Fragment>
+              ))}
+            </div>
+            {recommendation && !isAiPickActive && (
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeSelection(structuredClone(recommendation.recommendedEntries), "ai")
+                }
+                className="font-mono text-[10px] text-neutral-700 hover:text-neutral-900 underline decoration-[#d4d4d4] cursor-pointer shrink-0"
+              >
+                Apply order
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Selected Projects (Ordered, Drag-to-Reorder) */}
@@ -478,6 +535,9 @@ export default function ProjectPickerPanel({
                     <span className="text-neutral-300 hover:text-neutral-600 cursor-grab active:cursor-grabbing">
                       <GripVertical className="w-3.5 h-3.5" />
                     </span>
+                    <span className="font-mono text-[10px] text-neutral-400 tabular-nums">
+                      #{idx + 1}
+                    </span>
                     <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                       <input
                         type="checkbox"
@@ -494,11 +554,42 @@ export default function ProjectPickerPanel({
                         {project.meta}
                       </span>
                     )}
+                    {(() => {
+                      const isSel = isProjectSelectableForResume(baseResume, project.id);
+                      if (onToggleProjectSelectable) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onToggleProjectSelectable(project.id, !isSel)}
+                            className={`inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded-full border active:scale-95 transition-all cursor-pointer ${
+                              isSel
+                                ? "bg-white border-[#ebebeb] text-neutral-600 hover:border-neutral-400 hover:text-neutral-900"
+                                : "bg-amber-50 border-amber-200 text-amber-800"
+                            }`}
+                          >
+                            {!isSel && <Lock className="w-2.5 h-2.5" />}
+                            <span>{isSel ? "Selectable" : "Pinned"}</span>
+                          </button>
+                        );
+                      }
+                      return !isSel ? (
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800">
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>Pinned</span>
+                        </span>
+                      ) : null;
+                    })()}
                     {ranked && (
                       <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-neutral-900 text-white">
                         Match {ranked.score}
                       </span>
                     )}
+                    {aiOrderByProjectId.has(project.id) &&
+                      aiOrderByProjectId.get(project.id) !== idx + 1 && (
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-neutral-100 border border-[#ebebeb] text-neutral-600">
+                          AI #{aiOrderByProjectId.get(project.id)}
+                        </span>
+                      )}
                   </div>
 
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -719,6 +810,31 @@ export default function ProjectPickerPanel({
                       </label>
 
                       <div className="flex items-center gap-1.5 flex-wrap">
+                        {(() => {
+                          const isSel = isProjectSelectableForResume(baseResume, project.id);
+                          if (onToggleProjectSelectable) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => onToggleProjectSelectable(project.id, !isSel)}
+                                className={`inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded-full border active:scale-95 transition-all cursor-pointer ${
+                                  isSel
+                                    ? "bg-white border-[#ebebeb] text-neutral-600 hover:border-neutral-400 hover:text-neutral-900"
+                                    : "bg-amber-50 border-amber-200 text-amber-800"
+                                }`}
+                              >
+                                {!isSel && <Lock className="w-2.5 h-2.5" />}
+                                <span>{isSel ? "Selectable" : "Not Selectable"}</span>
+                              </button>
+                            );
+                          }
+                          return !isSel ? (
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800">
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>Not Selectable</span>
+                            </span>
+                          ) : null;
+                        })()}
                         {ranked && (
                           <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-white border border-[#ebebeb] text-neutral-600">
                             Match {ranked.score}
