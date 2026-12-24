@@ -166,6 +166,10 @@ export interface CalibrationConfig {
   twoLineMax: number;
   /** Number of new 1-line LARP bullet points allowed to be synthesized into the single best-fitting role or project. */
   malleableLines?: number;
+  /** Optional manual override for available free bullet lines in the Projects section (disables automatic height estimation). */
+  freeProjectBulletLines?: number;
+  /** Optional maximum number of projects to fit into the Projects section. */
+  maxProjects?: number;
 }
 
 export const DEFAULT_CALIBRATION: CalibrationConfig = {

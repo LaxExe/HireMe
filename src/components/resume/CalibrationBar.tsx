@@ -11,6 +11,8 @@ export default function CalibrationBar() {
     setOneLineMax,
     setTwoLineMax,
     setMalleableLines,
+    setFreeProjectBulletLines,
+    setMaxProjects,
     resetToDefault,
     isCalibrated,
   } = useCalibration();
@@ -20,6 +22,14 @@ export default function CalibrationBar() {
   const [twoDraft, setTwoDraft] = useState(String(calibration.twoLineMax));
   const [malleableDraft, setMalleableDraft] = useState(
     String(calibration.malleableLines ?? 1)
+  );
+  const [freeBulletLinesDraft, setFreeBulletLinesDraft] = useState(
+    calibration.freeProjectBulletLines !== undefined
+      ? String(calibration.freeProjectBulletLines)
+      : ""
+  );
+  const [maxProjectsDraft, setMaxProjectsDraft] = useState(
+    calibration.maxProjects !== undefined ? String(calibration.maxProjects) : ""
   );
 
   useEffect(() => {
@@ -33,6 +43,20 @@ export default function CalibrationBar() {
   useEffect(() => {
     setMalleableDraft(String(calibration.malleableLines ?? 1));
   }, [calibration.malleableLines]);
+
+  useEffect(() => {
+    setFreeBulletLinesDraft(
+      calibration.freeProjectBulletLines !== undefined
+        ? String(calibration.freeProjectBulletLines)
+        : ""
+    );
+  }, [calibration.freeProjectBulletLines]);
+
+  useEffect(() => {
+    setMaxProjectsDraft(
+      calibration.maxProjects !== undefined ? String(calibration.maxProjects) : ""
+    );
+  }, [calibration.maxProjects]);
 
   const charCount = plainText(sample).trim().length;
 
@@ -57,6 +81,30 @@ export default function CalibrationBar() {
     const parsed = Number(val);
     if (val.trim() !== "" && Number.isFinite(parsed) && parsed >= 0) {
       setMalleableLines(parsed);
+    }
+  };
+
+  const handleFreeBulletLinesChange = (val: string) => {
+    setFreeBulletLinesDraft(val);
+    if (val.trim() === "") {
+      setFreeProjectBulletLines(undefined);
+      return;
+    }
+    const parsed = Number(val);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      setFreeProjectBulletLines(parsed);
+    }
+  };
+
+  const handleMaxProjectsChange = (val: string) => {
+    setMaxProjectsDraft(val);
+    if (val.trim() === "") {
+      setMaxProjects(undefined);
+      return;
+    }
+    const parsed = Number(val);
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      setMaxProjects(parsed);
     }
   };
 
@@ -105,6 +153,22 @@ export default function CalibrationBar() {
               <span className="px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-700">
                 malleable lines: {calibration.malleableLines ?? 1}
               </span>
+              {calibration.freeProjectBulletLines !== undefined && (
+                <>
+                  <span>·</span>
+                  <span className="px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-700">
+                    free bullet lines: {calibration.freeProjectBulletLines}
+                  </span>
+                </>
+              )}
+              {calibration.maxProjects !== undefined && (
+                <>
+                  <span>·</span>
+                  <span className="px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-700">
+                    projects: {calibration.maxProjects}
+                  </span>
+                </>
+              )}
             </div>
             {isCalibrated && (
               <span className="inline-flex items-center gap-1 text-[10px] font-mono font-medium text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-full">
@@ -198,6 +262,57 @@ export default function CalibrationBar() {
                 />
                 <span className="text-[11px] font-mono text-neutral-400 flex-shrink-0">
                   lines
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Manual Project Bullet-Line Budget & Project Count */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="bg-white rounded-lg border border-[#ebebeb] p-3 shadow-2xs space-y-1.5">
+              <label
+                htmlFor="cal-free-project-lines"
+                className="text-[11px] font-mono text-neutral-500 uppercase block"
+              >
+                free project bullet lines
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="cal-free-project-lines"
+                  type="number"
+                  min={0}
+                  max={60}
+                  placeholder="Auto"
+                  value={freeBulletLinesDraft}
+                  onChange={(e) => handleFreeBulletLinesChange(e.target.value)}
+                  className="w-full text-xs font-mono text-neutral-900 bg-[#fafafa] border border-[#ebebeb] rounded-md px-2.5 py-1.5 focus:outline-none focus:border-neutral-400 placeholder:text-neutral-400"
+                />
+                <span className="text-[11px] font-mono text-neutral-400 flex-shrink-0">
+                  lines
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-lg border border-[#ebebeb] p-3 shadow-2xs space-y-1.5">
+              <label
+                htmlFor="cal-max-projects"
+                className="text-[11px] font-mono text-neutral-500 uppercase block"
+              >
+                projects count
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="cal-max-projects"
+                  type="number"
+                  min={1}
+                  max={10}
+                  placeholder="Auto (4)"
+                  value={maxProjectsDraft}
+                  onChange={(e) => handleMaxProjectsChange(e.target.value)}
+                  className="w-full text-xs font-mono text-neutral-900 bg-[#fafafa] border border-[#ebebeb] rounded-md px-2.5 py-1.5 focus:outline-none focus:border-neutral-400 placeholder:text-neutral-400"
+                />
+                <span className="text-[11px] font-mono text-neutral-400 flex-shrink-0">
+                  max
                 </span>
               </div>
             </div>

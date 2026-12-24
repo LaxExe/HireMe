@@ -69,6 +69,8 @@ export interface PackProjectsOptions {
   keywordWeights?: Map<string, number>;
   /** Normalized names of pinned projects already on the resume so AI Pick never duplicates them. */
   pinnedNameKeys?: Set<string>;
+  /** When set, pack strictly by total wrapped bullet lines rather than estimated PDF points. */
+  bulletLinesBudget?: number;
 }
 
 /**
@@ -363,6 +365,7 @@ interface PackVariant {
   caseId: string;
   excludedOptionalBulletIds: string[];
   heightPt: number;
+  bulletLines: number;
   value: number;
   coveredKeywords: Set<string>;
 }
@@ -388,7 +391,15 @@ export function packProjectsIntoBudget(
   freePointsBudget: number,
   options?: PackProjectsOptions
 ): ProjectSelectionEntry[] {
-  if (rankedProjects.length === 0 || freePointsBudget <= 8) {
+  const useBulletLineBudget =
+    typeof options?.bulletLinesBudget === "number" && Number.isFinite(options.bulletLinesBudget);
+  const bulletLineCap = useBulletLineBudget ? Math.max(0, options!.bulletLinesBudget!) : 0;
+
+  if (
+    rankedProjects.length === 0 ||
+    (useBulletLineBudget ? bulletLineCap <= 0 : freePointsBudget <= 8) ||
+    (options?.maxProjects !== undefined && options.maxProjects <= 0)
+  ) {
     return [];
   }
 
@@ -461,6 +472,7 @@ export function packProjectsIntoBudget(
           caseId: caseObj.id,
           excludedOptionalBulletIds: excluded,
           heightPt: fp.totalHeightPt,
+          bulletLines: fp.bulletLines,
           value: Number((baseValue + keptOptionalBonus + keptOptionalCount * 0.5).toFixed(2)),
           // Only credit keywords a reader still sees once the excluded bullets are gone
           coveredKeywords: new Set(
@@ -477,8 +489,13 @@ export function packProjectsIntoBudget(
       }
     }
 
-    // Drop variants that another variant beats on height and value without losing coverage
-    projectVariants.sort((a, b) => a.heightPt - b.heightPt || b.value - a.value);
+    // Drop variants that another variant beats on cost and value without losing coverage
+    projectVariants.sort((a, b) => {
+      const costDiff = useBulletLineBudget
+        ? a.bulletLines - b.bulletLines
+        : a.heightPt - b.heightPt;
+      return costDiff || b.value - a.value;
+    });
     const pareto: PackVariant[] = [];
     for (const v of projectVariants) {
       const dominated = pareto.some(
@@ -494,7 +511,10 @@ export function packProjectsIntoBudget(
 
   let bestScore = -1;
   let bestPicked: PackVariant[] = [];
-  const budgetCap = freePointsBudget + 0.5;
+  const budgetCap = useBulletLineBudget ? bulletLineCap : freePointsBudget + 0.5;
+  const utilizationDenom = useBulletLineBudget
+    ? Math.max(1, bulletLineCap)
+    : Math.max(1, freePointsBudget);
 
   const coverageValue = (kw: string): number =>
     (options?.keywordWeights?.get(kw) ?? 1) * COVERAGE_POINTS;
@@ -534,7 +554,7 @@ export function packProjectsIntoBudget(
   ) => {
     if (picked.length > 0) {
       // Slight preference for using the available page space well
-      const utilization = Math.min(1, usedPt / Math.max(1, freePointsBudget));
+      const utilization = Math.min(1, usedPt / utilizationDenom);
       const totalScore = content + utilization * MAX_UTILIZATION_POINTS;
       if (totalScore > bestScore) {
         bestScore = totalScore;
@@ -554,9 +574,9 @@ export function packProjectsIntoBudget(
     // Branch 1: pick one variant of project `idx` (skip if another version of the same project is already picked)
     const slotNameKey = nameKeyPerSlot[idx];
     if (!slotNameKey || !usedNameKeys.has(slotNameKey)) {
-      const gapNeeded = picked.length > 0 ? entryGapPt : 0;
+      const gapNeeded = !useBulletLineBudget && picked.length > 0 ? entryGapPt : 0;
       for (const v of variantsPerProject[idx]) {
-        const nextPt = usedPt + gapNeeded + v.heightPt;
+        const nextPt = usedPt + gapNeeded + (useBulletLineBudget ? v.bulletLines : v.heightPt);
         if (nextPt > budgetCap) continue;
         const nextCovered = new Set(covered);
         let nextContent = content + v.value;
@@ -804,11 +824,18 @@ function scoreAndPackProjects(
       (rawScoreByProjectId.get(a.projectId) ?? a.score)
   );
 
+  const configuredMaxProjects =
+    options.maxProjectsToPack ?? baseResume.calibration?.maxProjects ?? 4;
+  const remainingProjectSlots = Math.max(0, configuredMaxProjects - pinnedEntries.length);
+
   const packOptions: PackProjectsOptions = {
-    maxProjects: options.maxProjectsToPack ?? 4,
+    maxProjects: remainingProjectSlots,
     signalsByCaseKey,
     keywordWeights: new Map(jdKeywords.map((kw) => [kw.label, kw.weight])),
     pinnedNameKeys,
+    ...(emptyBudget.isManualBudget
+      ? { bulletLinesBudget: emptyBudget.freeLinesWithMalleable }
+      : {}),
   };
   const pickedSelectableEntries = packProjectsIntoBudget(
     rankedProjects,

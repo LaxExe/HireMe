@@ -762,4 +762,36 @@ describe("Project Bank Mode, Multi-Case Store & Automatic Layout Measurement", (
       ["bp-fullstack", "bp-systems"]
     );
   });
+
+  it("uses manual freeProjectBulletLines and maxProjects overrides instead of automatic estimation", () => {
+    const bank = makeSampleBank();
+    const manualResume: MasterResume = {
+      ...structuredClone(masterResume),
+      projects: [],
+      calibration: {
+        oneLineMax: 108,
+        twoLineMax: 216,
+        malleableLines: 0,
+        freeProjectBulletLines: 6,
+        maxProjects: 2,
+      },
+    };
+
+    const budget = measureProjectSpaceBudget(manualResume, { selectedProjects: [] });
+    assert.equal(budget.isManualBudget, true);
+    assert.equal(budget.freeLinesWithoutMalleable, 6);
+    assert.equal(budget.freeLinesWithMalleable, 6);
+
+    const jd = `
+      Full-Stack & Systems Engineer
+      Required: TypeScript, React, Next.js, PostgreSQL, C++, ROS 2, Linux, Docker, PyTorch.
+    `;
+    const rec = recommendProjectsForJd(jd, manualResume, bank, { reservedMalleableLines: 0 });
+    assert.ok(rec.recommendedEntries.length <= 2, "Must respect calibration.maxProjects = 2");
+    assert.ok(
+      rec.budget.recommendedUsedLines <= 6,
+      `Must fit strictly within 6 manual bullet lines (got ${rec.budget.recommendedUsedLines})`
+    );
+    assert.equal(rec.budget.exceedsOnePage, false);
+  });
 });
