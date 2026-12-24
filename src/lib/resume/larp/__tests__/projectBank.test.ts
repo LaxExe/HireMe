@@ -17,11 +17,13 @@ import {
 } from "../../layoutMeasure";
 import {
   applyProjectSelectionToResume,
+  buildCombinedProjectBankFromResumes,
   emptyProjectBank,
   materializeProjectFromBank,
   materializeProjectSelection,
   mergeResumeProjectsIntoBank,
   normalizeProjectBankData,
+  normalizeProjectNameKey,
   seedProjectBankFromResumes,
 } from "../../projectBankModel";
 import type { BankProject, MasterResume, ProjectBankStoreData } from "../../types";
@@ -534,5 +536,105 @@ describe("Project Bank Mode, Multi-Case Store & Automatic Layout Measurement", (
     const fsProj = withCase3.projects.find((p) => p.id === "bp-fullstack");
     assert.equal(fsProj?.cases.length, 3);
     assert.equal(withCase3.presets[1].entries[0].caseId, "case-fs-compact");
+  });
+
+  it("pools projects across all master resumes without data loss and never packs duplicate versions of the same project", () => {
+    const baseBank: ProjectBankStoreData = {
+      projects: makeSampleBank(),
+      presets: [],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+
+    const mlResume: MasterResume = {
+      ...structuredClone(masterResume),
+      id: "master-ml",
+      name: "ML Resume",
+      projects: [
+        {
+          id: "p-repolens-ml",
+          name: "RepoLens",
+          url: "https://github.com/LaxExe/repolens",
+          meta: "ML RAG Tool",
+          techStack: ["Python", "PyTorch", "PostgreSQL", "pgvector"],
+          bullets: [
+            {
+              id: "b-rl-ml-1",
+              text: "Built a codebase **RAG** engine in **Python** and **PyTorch** using **pgvector** embeddings.",
+              tools: ["Python", "PyTorch", "pgvector"],
+              metrics: [],
+            },
+          ],
+        },
+        {
+          id: "p-ml-extra",
+          name: "Distributed Feature Store",
+          url: "",
+          meta: "Infra Project",
+          techStack: ["Python", "Redis", "PostgreSQL", "Docker"],
+          bullets: [
+            {
+              id: "b-fs-1",
+              text: "Engineered a low-latency **Redis** and **PostgreSQL** feature store deployed via **Docker**.",
+              tools: ["Redis", "PostgreSQL", "Docker"],
+              metrics: [],
+            },
+          ],
+        },
+      ],
+    };
+
+    const sweResume: MasterResume = {
+      ...structuredClone(masterResume),
+      id: "master-swe",
+      name: "General SWE",
+      projects: [
+        {
+          id: "p-repolens-swe",
+          name: "RepoLens",
+          url: "https://github.com/LaxExe/repolens",
+          meta: "Developer Tool",
+          techStack: ["TypeScript", "Next.js", "FastAPI", "PostgreSQL"],
+          bullets: [
+            {
+              id: "b-rl-swe-1",
+              text: "Built a **TypeScript** and **Next.js** codebase explorer backed by **FastAPI** and **PostgreSQL**.",
+              tools: ["TypeScript", "Next.js", "FastAPI", "PostgreSQL"],
+              metrics: [],
+            },
+          ],
+        },
+      ],
+    };
+
+    const combined = buildCombinedProjectBankFromResumes(baseBank, [mlResume, sweResume]);
+
+    // Original bank projects remain untouched
+    assert.ok(combined.projects.some((p) => p.id === "bp-fullstack"));
+    assert.ok(combined.projects.some((p) => p.id === "bp-systems"));
+    assert.ok(combined.projects.some((p) => p.id === "bp-ml"));
+    // Both distinct RepoLens versions + Distributed Feature Store are pooled
+    const repoLensVersions = combined.projects.filter(
+      (p) => normalizeProjectNameKey(p.name) === "repolens"
+    );
+    assert.equal(repoLensVersions.length, 2);
+    assert.ok(combined.projects.some((p) => p.name === "Distributed Feature Store"));
+
+    // Combination packer must never select both RepoLens versions together
+    const jd = `
+      Backend & ML Engineer
+      Build Python, FastAPI, PostgreSQL, pgvector, Redis, Docker, and Next.js systems.
+    `;
+    const rec = recommendProjectsForJd(jd, masterResume, combined.projects, {
+      reservedMalleableLines: 0,
+    });
+    const pickedNames = rec.recommendedEntries
+      .map((e) => combined.projects.find((p) => p.id === e.projectId)?.name ?? "")
+      .map(normalizeProjectNameKey);
+    assert.equal(
+      new Set(pickedNames).size,
+      pickedNames.length,
+      "Recommended combination must not contain duplicate versions of the same project"
+    );
+    assert.equal(rec.budget.exceedsOnePage, false);
   });
 });

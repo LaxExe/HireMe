@@ -8,7 +8,10 @@ import {
   measureProjectCaseFootprint,
   measureProjectSpaceBudget,
 } from "../layoutMeasure";
-import { materializeProjectSelection } from "../projectBankModel";
+import {
+  materializeProjectSelection,
+  normalizeProjectNameKey,
+} from "../projectBankModel";
 import {
   DEFAULT_CALIBRATION,
   DEFAULT_RESUME_FORMAT,
@@ -509,13 +512,21 @@ export function packProjectsIntoBudget(
     return totals;
   });
 
+  // Track normalized project name per slot so two versions of the same project (e.g. from different resumes)
+  // are never packed together in the same combination.
+  const nameKeyPerSlot = variantsPerProject.map((vs) => {
+    const bp = bankById.get(vs[0]?.projectId ?? "");
+    return normalizeProjectNameKey(bp?.name ?? "");
+  });
+
   // `content` is project value plus a reward for each distinct JD keyword in `covered`
   const dfs = (
     idx: number,
     picked: PackVariant[],
     usedPt: number,
     content: number,
-    covered: Set<string>
+    covered: Set<string>,
+    usedNameKeys: Set<string>
   ) => {
     if (picked.length > 0) {
       // Slight preference for using the available page space well
@@ -536,28 +547,33 @@ export function packProjectsIntoBudget(
       return;
     }
 
-    // Branch 1: pick one variant of project `idx`
-    const gapNeeded = picked.length > 0 ? entryGapPt : 0;
-    for (const v of variantsPerProject[idx]) {
-      const nextPt = usedPt + gapNeeded + v.heightPt;
-      if (nextPt > budgetCap) continue;
-      const nextCovered = new Set(covered);
-      let nextContent = content + v.value;
-      for (const kw of v.coveredKeywords) {
-        if (nextCovered.has(kw)) continue;
-        nextCovered.add(kw);
-        nextContent += coverageValue(kw);
+    // Branch 1: pick one variant of project `idx` (skip if another version of the same project is already picked)
+    const slotNameKey = nameKeyPerSlot[idx];
+    if (!slotNameKey || !usedNameKeys.has(slotNameKey)) {
+      const gapNeeded = picked.length > 0 ? entryGapPt : 0;
+      for (const v of variantsPerProject[idx]) {
+        const nextPt = usedPt + gapNeeded + v.heightPt;
+        if (nextPt > budgetCap) continue;
+        const nextCovered = new Set(covered);
+        let nextContent = content + v.value;
+        for (const kw of v.coveredKeywords) {
+          if (nextCovered.has(kw)) continue;
+          nextCovered.add(kw);
+          nextContent += coverageValue(kw);
+        }
+        const nextNameKeys = new Set(usedNameKeys);
+        if (slotNameKey) nextNameKeys.add(slotNameKey);
+        picked.push(v);
+        dfs(idx + 1, picked, nextPt, nextContent, nextCovered, nextNameKeys);
+        picked.pop();
       }
-      picked.push(v);
-      dfs(idx + 1, picked, nextPt, nextContent, nextCovered);
-      picked.pop();
     }
 
     // Branch 2: skip project `idx`
-    dfs(idx + 1, picked, usedPt, content, covered);
+    dfs(idx + 1, picked, usedPt, content, covered, usedNameKeys);
   };
 
-  dfs(0, [], 0, 0, new Set());
+  dfs(0, [], 0, 0, new Set(), new Set());
 
   // Order final selection by highest JD relevance score descending
   const rankIndexById = new Map(rankedProjects.map((r, i) => [r.projectId, i]));
@@ -806,6 +822,14 @@ export async function recommendProjectsForJdAsync(
   const projectBlocks = [...projectBank]
     .sort((a, b) => (rankById.get(a.id) ?? 0) - (rankById.get(b.id) ?? 0))
     .map((p) => {
+      if (p.cases.length === 1) {
+        const c = p.cases[0];
+        const fp = measureProjectCaseFootprint(c.bullets, fmt, { isFirstProject: true });
+        const bulletSummary = c.bullets
+          .map((b) => `  ${b.optional ? "[O]" : "[M]"} ${plainText(b.text)}`)
+          .join("\n");
+        return `Project id="${p.id}" name="${p.name}" (${p.meta || "Project"}, ${fp.lineEquivalents}L full, ${fp.mandatoryLineEquivalents}L mandatory-only) | Tech: ${c.techStack.join(", ") || "n/a"}\n${bulletSummary}`;
+      }
       const caseLines = p.cases
         .map((c) => {
           const fp = measureProjectCaseFootprint(c.bullets, fmt, { isFirstProject: true });
@@ -818,7 +842,11 @@ export async function recommendProjectsForJdAsync(
       return `Project id="${p.id}" name="${p.name}" (${p.meta || "Project"}):\n${caseLines}`;
     });
 
-  const promptHeader = `Available space for Projects section on Page 1: ${emptyBudget.freeLinesWithMalleable} lines (with ${reservedMalleableLines} malleable Experience line(s) reserved) or ${emptyBudget.freeLinesWithoutMalleable} lines without malleable lines.
+  const promptHeader = `Available space for Projects section on Page 1: ${
+    reservedMalleableLines > 0
+      ? `${emptyBudget.freeLinesWithMalleable} lines (with ${reservedMalleableLines} malleable Experience line(s) reserved) or ${emptyBudget.freeLinesWithoutMalleable} lines without malleable lines`
+      : `${emptyBudget.freeLinesWithoutMalleable} lines`
+  }.
 
 Candidate Work Experience (context only):
 ${expSummary || "- n/a"}
@@ -826,7 +854,7 @@ ${expSummary || "- n/a"}
 Job Description:
 ${jdSnippet}
 
-Project Bank (evaluate EVERY project):`;
+Candidate Projects (evaluate EVERY project to pick the best combination that fits):`;
 
   let userPrompt = promptHeader;
   for (const block of projectBlocks) {

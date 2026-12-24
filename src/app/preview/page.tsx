@@ -42,6 +42,7 @@ import {
   loadMasterResume,
   loadMasterResumes,
   getMasterResumeById,
+  subscribeMasterResumes,
 } from "@/lib/resume/store";
 import {
   apiCompleter,
@@ -88,6 +89,7 @@ import {
 } from "@/lib/resume/exportPdf";
 import { measureProjectSpaceBudget } from "@/lib/resume/layoutMeasure";
 import {
+  buildCombinedProjectBankFromResumes,
   emptyProjectBank,
   getSelectionEntriesFromMasterResume,
   materializeProjectSelection,
@@ -98,8 +100,11 @@ import {
 import { reconstructLatexResume } from "@/lib/resume/latex";
 import { knownTools, parseMarkup, plainText, uid } from "@/lib/resume/utils";
 import {
+  getOrderedResumeSections,
   hasResumeSection,
+  reorderResumeSections,
   type MasterResume,
+  type OrderableResumeSectionKey,
   type Job,
   type Project,
   type ProjectBankStoreData,
@@ -113,6 +118,8 @@ import SkillsSection from "@/components/resume/SkillsSection";
 import ExperienceSection from "@/components/resume/ExperienceSection";
 import ProjectsSection from "@/components/resume/ProjectsSection";
 import AwardsSection from "@/components/resume/AwardsSection";
+import DraggableSectionWrapper from "@/components/resume/DraggableSectionWrapper";
+import RecommendationCarousel from "@/components/resume/RecommendationCarousel";
 import DefaultPicksBar from "@/components/resume/DefaultPicksBar";
 import ProjectBankModeToggle, {
   useProjectBankMode,
@@ -166,7 +173,10 @@ export default function PreviewPage() {
   const { projectBankEnabled, setProjectBankEnabled } = useProjectBankMode(user?.uid);
   const [projectBank, setProjectBank] = useState<ProjectBankStoreData>(emptyProjectBank);
   const [projectBankLoaded, setProjectBankLoaded] = useState(false);
+  const [masterResumes, setMasterResumes] = useState<MasterResume[]>([]);
   const [compiledPageCountBySlot, setCompiledPageCountBySlot] = useState<Record<string, number>>({});
+  const [draggedSection, setDraggedSection] = useState<OrderableResumeSectionKey | null>(null);
+  const [dropTargetSection, setDropTargetSection] = useState<OrderableResumeSectionKey | null>(null);
 
   useEffect(() => {
     if (!loading && !user) {
@@ -192,11 +202,15 @@ export default function PreviewPage() {
       setProjectBank(nextBank);
       setProjectBankLoaded(true);
     });
+    const unsubMasterResumes = subscribeMasterResumes(user.uid, (col) => {
+      setMasterResumes(col.resumes);
+    });
     return () => {
       unsubscribe();
       unsubAgents();
       unsubTemplates();
       unsubBank();
+      unsubMasterResumes();
     };
   }, [user]);
 
@@ -244,10 +258,16 @@ export default function PreviewPage() {
     };
   }, [user, queue, agentsEntries]);
 
+  const combinedProjectBank = useMemo(
+    () => buildCombinedProjectBankFromResumes(projectBank, masterResumes),
+    [projectBank, masterResumes]
+  );
+
   const activeItem = queue.find((item) => item.id === selectedId) ?? queue[0] ?? null;
 
   const activeProjectRecommendation = useMemo(() => {
-    if (!projectBankEnabled || !activeItem || projectBank.projects.length === 0) return undefined;
+    if (!projectBankEnabled || !activeItem || combinedProjectBank.projects.length === 0)
+      return undefined;
     if (activeItem.larpRun?.projectRecommendation) {
       return activeItem.larpRun.projectRecommendation;
     }
@@ -255,25 +275,26 @@ export default function PreviewPage() {
     return recommendProjectsForJd(
       activeItem.jobDescription,
       activeItem.baseResume,
-      projectBank.projects
+      combinedProjectBank.projects
     );
-  }, [projectBankEnabled, activeItem, projectBank.projects]);
+  }, [projectBankEnabled, activeItem, combinedProjectBank.projects]);
 
   const activeSelectedProjectEntries = useMemo<ProjectSelectionEntry[]>(() => {
-    if (!projectBankEnabled || !activeItem || projectBank.projects.length === 0) return [];
+    if (!projectBankEnabled || !activeItem || combinedProjectBank.projects.length === 0) return [];
     if (activeItem.selectedProjects !== undefined) {
       return activeItem.selectedProjects;
     }
     if (activeProjectRecommendation) {
       return activeProjectRecommendation.recommendedEntries;
     }
-    return getSelectionEntriesFromMasterResume(activeItem.baseResume, projectBank);
-  }, [projectBankEnabled, activeItem, projectBank, activeProjectRecommendation]);
+    return getSelectionEntriesFromMasterResume(activeItem.baseResume, combinedProjectBank);
+  }, [projectBankEnabled, activeItem, combinedProjectBank, activeProjectRecommendation]);
 
   const activeMaterializedProjects = useMemo<Project[] | undefined>(() => {
-    if (!projectBankEnabled || !activeItem || projectBank.projects.length === 0) return undefined;
-    return materializeProjectSelection(projectBank, activeSelectedProjectEntries);
-  }, [projectBankEnabled, activeItem, projectBank, activeSelectedProjectEntries]);
+    if (!projectBankEnabled || !activeItem || combinedProjectBank.projects.length === 0)
+      return undefined;
+    return materializeProjectSelection(combinedProjectBank, activeSelectedProjectEntries);
+  }, [projectBankEnabled, activeItem, combinedProjectBank, activeSelectedProjectEntries]);
 
   const activeBaseWithoutMalleable = useMemo<MasterResume | null>(() => {
     if (!activeItem?.baseResume) return null;
@@ -466,7 +487,12 @@ export default function PreviewPage() {
       ...patch,
       updatedAt: new Date().toISOString(),
     };
-    updateActiveItem({ baseResume: updatedResume });
+    const nextMalleableZero =
+      patch.calibration !== undefined && (patch.calibration.malleableLines ?? 1) <= 0;
+    updateActiveItem({
+      baseResume: updatedResume,
+      ...(nextMalleableZero ? { acceptedMalleableIds: [] } : {}),
+    });
     setVisualizedUrlBySlot((prev) => {
       if (prev[activeItem.id]) {
         URL.revokeObjectURL(prev[activeItem.id]);
@@ -475,6 +501,16 @@ export default function PreviewPage() {
         return next;
       }
       return prev;
+    });
+  };
+
+  const handleReorderSections = (
+    fromKey: OrderableResumeSectionKey,
+    toKey: OrderableResumeSectionKey
+  ) => {
+    if (!activeItem || fromKey === toKey) return;
+    handleUpdateResume({
+      format: reorderResumeSections(activeItem.baseResume, fromKey, toKey),
     });
   };
 
@@ -787,7 +823,7 @@ export default function PreviewPage() {
         focusedRecommendations: true,
         defaultPicksByCompanyKey: defaultPicksMap,
         projectBankMode: projectBankEnabled,
-        projectBank: projectBankEnabled ? projectBank.projects : undefined,
+        projectBank: projectBankEnabled ? combinedProjectBank.projects : undefined,
       }
     );
 
@@ -839,7 +875,7 @@ export default function PreviewPage() {
         focusedRecommendations: true,
         defaultPicksByCompanyKey: defaultPicksMap,
         projectBankMode: projectBankEnabled,
-        projectBank: projectBankEnabled ? projectBank.projects : undefined,
+        projectBank: projectBankEnabled ? combinedProjectBank.projects : undefined,
       }
     )
       .then((asyncRun) => {
@@ -925,7 +961,7 @@ export default function PreviewPage() {
           focusedRecommendations: true,
           defaultPicksByCompanyKey: defaultPicksMap,
           projectBankMode: projectBankEnabled,
-          projectBank: projectBankEnabled ? projectBank.projects : undefined,
+          projectBank: projectBankEnabled ? combinedProjectBank.projects : undefined,
         });
 
         // 2. Re-analyze with LLM candidate proposer (strictLlmOnly so only LLM-verified rewrites are injected)
@@ -940,7 +976,7 @@ export default function PreviewPage() {
             strictLlmOnly: true,
             defaultPicksByCompanyKey: defaultPicksMap,
             projectBankMode: projectBankEnabled,
-            projectBank: projectBankEnabled ? projectBank.projects : undefined,
+            projectBank: projectBankEnabled ? combinedProjectBank.projects : undefined,
           });
           if (asyncRun) {
             finalRun = asyncRun;
@@ -2545,18 +2581,26 @@ export default function PreviewPage() {
 
               {/* 2. Subtle Existing-Bullet Edits (Click to Toggle or Inline Edit) */}
               {activeItem.larpRun.bulletProposals.length > 0 && (
-                <div className="space-y-2 pt-2 border-t border-[#ebebeb]">
+                <div className="space-y-2.5 pt-2 border-t border-[#ebebeb]">
                   <span className="block font-mono text-[10px] uppercase tracking-wider text-neutral-400">
                     Existing Bullet Edits ({activeItem.acceptedBulletIds.length} of{" "}
                     {activeItem.larpRun.bulletProposals.length} selected)
                   </span>
-                  <div className="space-y-3">
-                    {activeItem.larpRun.bulletProposals.map((prop) => {
+                  <RecommendationCarousel
+                    items={activeItem.larpRun.bulletProposals}
+                    getKey={(prop) => prop.bulletId}
+                    getLabel={(prop) =>
+                      prop.injectedKeywords[0]
+                        ? `+${prop.injectedKeywords[0]}`
+                        : prop.containerTitle
+                    }
+                    isSelected={(prop) => activeItem.acceptedBulletIds.includes(prop.bulletId)}
+                    resetKey={activeItem.id}
+                    renderItem={(prop) => {
                       const checked = activeItem.acceptedBulletIds.includes(prop.bulletId);
                       const isEditing = editingBulletId === prop.bulletId;
                       return (
                         <div
-                          key={prop.bulletId}
                           className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
                             checked
                               ? "border-neutral-900 bg-white"
@@ -2691,14 +2735,15 @@ export default function PreviewPage() {
                           </div>
                         </div>
                       );
-                    })}
-                  </div>
+                    }}
+                  />
                 </div>
               )}
 
-              {/* 3. Malleable 1-Line Bullets (Collapsible + Global Default Picks) */}
-              {(activeItem.larpRun.malleableBullets.length > 0 ||
-                activeItem.baseResume.experience.length > 0) && (
+              {/* 3. Malleable 1-Line Bullets (Hidden when malleableLines === 0) */}
+              {(activeItem.baseResume.calibration?.malleableLines ?? 1) > 0 &&
+                (activeItem.larpRun.malleableBullets.length > 0 ||
+                  activeItem.baseResume.experience.length > 0) && (
                 <div className="space-y-3 pt-2 border-t border-[#ebebeb]">
                   <DefaultPicksBar
                     resume={activeItem.baseResume}
@@ -2744,8 +2789,16 @@ export default function PreviewPage() {
                   </div>
 
                   {!isMalleableSectionCollapsed && (
-                    <div className="space-y-2.5 animate-fadeIn">
-                      {activeItem.larpRun.malleableBullets.map((mb) => {
+                    <RecommendationCarousel
+                      items={activeItem.larpRun.malleableBullets}
+                      getKey={(mb) => mb.id}
+                      getLabel={(mb) =>
+                        mb.targetContainerTitle.split(" · ").pop()?.trim() ||
+                        mb.targetContainerTitle
+                      }
+                      isSelected={(mb) => activeItem.acceptedMalleableIds.includes(mb.id)}
+                      resetKey={activeItem.id}
+                      renderItem={(mb) => {
                         const checked = activeItem.acceptedMalleableIds.includes(mb.id);
                         const chosenOptId =
                           activeItem.selectedMalleableOptionBySlotId?.[mb.id] ||
@@ -2756,7 +2809,6 @@ export default function PreviewPage() {
 
                         return (
                           <div
-                            key={mb.id}
                             className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
                               checked
                                 ? "border-neutral-900 bg-white"
@@ -2836,154 +2888,172 @@ export default function PreviewPage() {
                               </div>
                             ) : (
                               mb.options && mb.options.length > 0 && (
-                                <div className="space-y-1.5 pl-5 animate-fadeIn">
-                                  {mb.options.map((opt, optIdx) => {
-                                    const isOptSelected = opt.id === chosenOptId;
-                                    const isEditingOpt = editingMalleableOptId === opt.id;
-                                    const isDefaultOption = Boolean(
-                                      opt.isDefaultPick ||
-                                        opt.source === "default" ||
-                                        opt.styleLabel === "Default Pick"
-                                    );
-                                    const companyLabel =
-                                      mb.targetContainerTitle.split(" · ").pop()?.trim() ||
-                                      mb.targetContainerTitle;
-                                    return (
-                                      <div
-                                        key={opt.id}
-                                        onClick={() => handleSelectMalleableOption(mb.id, opt.id)}
-                                        className={`rounded-lg border p-2.5 cursor-pointer transition-colors ${
-                                          isOptSelected
-                                            ? "bg-emerald-50/40 border-emerald-300"
-                                            : "bg-[#fafafa] border-[#ebebeb] hover:bg-neutral-50"
-                                        }`}
-                                      >
-                                        <div className="flex items-center justify-between gap-2 mb-0.5 flex-wrap">
-                                          <div className="flex items-center gap-1.5 flex-wrap">
-                                            <span className="font-mono text-[10px] font-semibold text-neutral-900">
-                                              {isDefaultOption
-                                                ? `Default Pick · ${companyLabel}`
-                                                : `Recommendation ${optIdx + 1} · ${opt.styleLabel}`}
-                                            </span>
-                                            {isDefaultOption && (
-                                              <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-neutral-900 text-white">
-                                                All Jobs
+                                <div className="pl-5">
+                                  <RecommendationCarousel
+                                    compact
+                                    items={mb.options}
+                                    getKey={(opt) => opt.id}
+                                    getLabel={(opt, optIdx) => {
+                                      const isDef = Boolean(
+                                        opt.isDefaultPick ||
+                                          opt.source === "default" ||
+                                          opt.styleLabel === "Default Pick"
+                                      );
+                                      return isDef ? "Default Pick" : `Rec ${optIdx + 1}`;
+                                    }}
+                                    isSelected={(opt) => opt.id === chosenOptId}
+                                    resetKey={`${activeItem.id}-${mb.id}`}
+                                    renderItem={(opt, optIdx) => {
+                                      const isOptSelected = opt.id === chosenOptId;
+                                      const isEditingOpt = editingMalleableOptId === opt.id;
+                                      const isDefaultOption = Boolean(
+                                        opt.isDefaultPick ||
+                                          opt.source === "default" ||
+                                          opt.styleLabel === "Default Pick"
+                                      );
+                                      const companyLabel =
+                                        mb.targetContainerTitle.split(" · ").pop()?.trim() ||
+                                        mb.targetContainerTitle;
+                                      return (
+                                        <div
+                                          onClick={() => handleSelectMalleableOption(mb.id, opt.id)}
+                                          className={`rounded-lg border p-2.5 cursor-pointer transition-colors ${
+                                            isOptSelected
+                                              ? "bg-emerald-50/40 border-emerald-300"
+                                              : "bg-[#fafafa] border-[#ebebeb] hover:bg-neutral-50"
+                                          }`}
+                                        >
+                                          <div className="flex items-center justify-between gap-2 mb-0.5 flex-wrap">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="font-mono text-[10px] font-semibold text-neutral-900">
+                                                {isDefaultOption
+                                                  ? `Default Pick · ${companyLabel}`
+                                                  : `Recommendation ${optIdx + 1} · ${opt.styleLabel}`}
                                               </span>
-                                            )}
+                                              {isDefaultOption && (
+                                                <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-neutral-900 text-white">
+                                                  All Jobs
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="flex items-center gap-2">
+                                              <span className="font-mono text-[10px] text-neutral-500">
+                                                {opt.chars}/{opt.maxChars} chars · {opt.widthNcu} NCU · {opt.fit.badge}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleSelectMalleableOption(mb.id, opt.id);
+                                                  if (isEditingOpt && isDefaultOption) {
+                                                    void saveGlobalRoleDefaultPick(
+                                                      user.uid,
+                                                      mb.targetContainerId,
+                                                      companyLabel,
+                                                      opt.markup,
+                                                      activeItem.baseResume
+                                                    ).then(() => {
+                                                      handleDefaultPickSaved(
+                                                        {
+                                                          containerId: mb.targetContainerId,
+                                                          companyName: companyLabel,
+                                                          companyKey: "",
+                                                          roleTitle: "",
+                                                          markup: opt.markup,
+                                                          chars: opt.chars,
+                                                          maxChars: opt.maxChars,
+                                                          fit: opt.fit,
+                                                        },
+                                                        opt.markup
+                                                      );
+                                                    });
+                                                  }
+                                                  setEditingMalleableOptId(
+                                                    isEditingOpt ? null : opt.id
+                                                  );
+                                                }}
+                                                className="inline-flex items-center gap-1 font-mono text-[10px] text-neutral-600 hover:text-neutral-900 bg-white border border-[#ebebeb] px-1.5 py-0.5 rounded cursor-pointer"
+                                              >
+                                                <Pencil className="w-2.5 h-2.5" />
+                                                <span>
+                                                  {isEditingOpt
+                                                    ? isDefaultOption
+                                                      ? "Save All Jobs"
+                                                      : "Done"
+                                                    : "Edit"}
+                                                </span>
+                                              </button>
+                                            </div>
                                           </div>
-                                          <div className="flex items-center gap-2">
-                                            <span className="font-mono text-[10px] text-neutral-500">
-                                              {opt.chars}/{opt.maxChars} chars · {opt.widthNcu} NCU · {opt.fit.badge}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                handleSelectMalleableOption(mb.id, opt.id);
-                                                if (isEditingOpt && isDefaultOption) {
-                                                  void saveGlobalRoleDefaultPick(
-                                                    user.uid,
-                                                    mb.targetContainerId,
-                                                    companyLabel,
-                                                    opt.markup,
-                                                    activeItem.baseResume
-                                                  ).then(() => {
-                                                    handleDefaultPickSaved(
-                                                      {
-                                                        containerId: mb.targetContainerId,
-                                                        companyName: companyLabel,
-                                                        companyKey: "",
-                                                        roleTitle: "",
-                                                        markup: opt.markup,
-                                                        chars: opt.chars,
-                                                        maxChars: opt.maxChars,
-                                                        fit: opt.fit,
-                                                      },
-                                                      opt.markup
-                                                    );
-                                                  });
-                                                }
-                                                setEditingMalleableOptId(
-                                                  isEditingOpt ? null : opt.id
-                                                );
+
+                                          {opt.easyExplanation && (
+                                            <p className="font-mono text-[10px] text-neutral-500 mb-1">
+                                              Talking point: {opt.easyExplanation}
+                                            </p>
+                                          )}
+
+                                          {isEditingOpt ? (
+                                            <textarea
+                                              autoFocus
+                                              rows={2}
+                                              value={opt.markup}
+                                              onClick={(e) => e.stopPropagation()}
+                                              onChange={(e) =>
+                                                handleEditMalleableOptionInPreview(
+                                                  mb.id,
+                                                  opt.id,
+                                                  e.target.value
+                                                )
+                                              }
+                                              onKeyDown={(e) => {
+                                                if (e.key === "Escape") setEditingMalleableOptId(null);
                                               }}
-                                              className="inline-flex items-center gap-1 font-mono text-[10px] text-neutral-600 hover:text-neutral-900 bg-white border border-[#ebebeb] px-1.5 py-0.5 rounded cursor-pointer"
-                                            >
-                                              <Pencil className="w-2.5 h-2.5" />
-                                              <span>
-                                                {isEditingOpt
-                                                  ? isDefaultOption
-                                                    ? "Save All Jobs"
-                                                    : "Done"
-                                                  : "Edit"}
-                                              </span>
-                                            </button>
-                                          </div>
+                                              className="w-full mt-1 text-xs font-mono text-neutral-900 bg-white border border-emerald-400 rounded-md p-2 focus:outline-none resize-none"
+                                            />
+                                          ) : (
+                                            <p className="text-xs text-neutral-900 leading-relaxed">
+                                              {parseMarkup(opt.markup).map((seg, idx) =>
+                                                seg.bold ? (
+                                                  <strong
+                                                    key={idx}
+                                                    className="font-semibold text-neutral-900"
+                                                  >
+                                                    {seg.text}
+                                                  </strong>
+                                                ) : (
+                                                  <span key={idx}>{seg.text}</span>
+                                                )
+                                              )}
+                                            </p>
+                                          )}
                                         </div>
-
-                                        {opt.easyExplanation && (
-                                          <p className="font-mono text-[10px] text-neutral-500 mb-1">
-                                            Talking point: {opt.easyExplanation}
-                                          </p>
-                                        )}
-
-                                        {isEditingOpt ? (
-                                          <textarea
-                                            autoFocus
-                                            rows={2}
-                                            value={opt.markup}
-                                            onClick={(e) => e.stopPropagation()}
-                                            onChange={(e) =>
-                                              handleEditMalleableOptionInPreview(
-                                                mb.id,
-                                                opt.id,
-                                                e.target.value
-                                              )
-                                            }
-                                            onKeyDown={(e) => {
-                                              if (e.key === "Escape") setEditingMalleableOptId(null);
-                                            }}
-                                            className="w-full mt-1 text-xs font-mono text-neutral-900 bg-white border border-emerald-400 rounded-md p-2 focus:outline-none resize-none"
-                                          />
-                                        ) : (
-                                          <p className="text-xs text-neutral-900 leading-relaxed">
-                                            {parseMarkup(opt.markup).map((seg, idx) =>
-                                              seg.bold ? (
-                                                <strong
-                                                  key={idx}
-                                                  className="font-semibold text-neutral-900"
-                                                >
-                                                  {seg.text}
-                                                </strong>
-                                              ) : (
-                                                <span key={idx}>{seg.text}</span>
-                                              )
-                                            )}
-                                          </p>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
+                                      );
+                                    }}
+                                  />
                                 </div>
                               )
                             )}
                           </div>
                         );
-                      })}
-                    </div>
+                      }}
+                    />
                   )}
                 </div>
               )}
 
-              {/* 4. Project Bank & Case Selector (Project Bank Mode Only) */}
+              {/* 4. Project Bank Selector (Project Bank Mode Only) */}
               {projectBankEnabled && activeBaseWithoutMalleable && (
                 <ProjectPickerPanel
-                  bank={projectBank}
+                  bank={combinedProjectBank}
                   baseResume={activeBaseWithoutMalleable}
                   selectedEntries={activeSelectedProjectEntries}
                   activePresetId={activeItem.activeProjectPresetId}
                   recommendation={activeProjectRecommendation}
-                  activeMalleableLines={activeItem.acceptedMalleableIds.length}
+                  activeMalleableLines={
+                    (activeItem.baseResume.calibration?.malleableLines ?? 1) <= 0
+                      ? 0
+                      : activeItem.acceptedMalleableIds.length
+                  }
                   compiledPdfPageCount={compiledPageCountBySlot[activeItem.id] ?? null}
                   onChangeSelection={(entries, presetId) => {
                     updateActiveItem({
@@ -3011,11 +3081,10 @@ export default function PreviewPage() {
                     {[
                       { id: "sec-calibration", label: "Calibration" },
                       { id: "sec-contact", label: "Contact" },
-                      { id: "sec-education", label: "Education" },
-                      { id: "sec-skills", label: "Skills" },
-                      { id: "sec-experience", label: "Experience" },
-                      { id: "sec-projects", label: "Projects" },
-                      { id: "sec-awards", label: "Awards" },
+                      ...getOrderedResumeSections(activeItem.baseResume).map((sec) => ({
+                        id: `sec-${sec}`,
+                        label: sec.charAt(0).toUpperCase() + sec.slice(1),
+                      })),
                     ].map((s) => (
                       <button
                         key={s.id}
@@ -3045,70 +3114,119 @@ export default function PreviewPage() {
                         />
                       )}
 
-                      {hasResumeSection(activeItem.baseResume, "education") && (
-                        <EducationSection
-                          items={activeItem.baseResume.education}
-                          onChange={(education) => handleUpdateResume({ education })}
-                        />
-                      )}
+                      {getOrderedResumeSections(activeItem.baseResume).map((sectionKey) => {
+                        let sectionNode: React.ReactNode = null;
+                        if (
+                          sectionKey === "education" &&
+                          hasResumeSection(activeItem.baseResume, "education")
+                        ) {
+                          sectionNode = (
+                            <EducationSection
+                              items={activeItem.baseResume.education}
+                              onChange={(education) => handleUpdateResume({ education })}
+                            />
+                          );
+                        } else if (
+                          sectionKey === "skills" &&
+                          hasResumeSection(activeItem.baseResume, "skills")
+                        ) {
+                          sectionNode = (
+                            <SkillsSection
+                              categories={activeItem.baseResume.skills}
+                              onChange={(skills) => handleUpdateResume({ skills })}
+                            />
+                          );
+                        } else if (
+                          sectionKey === "experience" &&
+                          hasResumeSection(activeItem.baseResume, "experience")
+                        ) {
+                          sectionNode = (
+                            <ExperienceSection
+                              jobs={activeItem.baseResume.experience}
+                              known={known}
+                              onChange={handleExperienceChange}
+                            />
+                          );
+                        } else if (sectionKey === "projects") {
+                          sectionNode = hasResumeSection(activeItem.baseResume, "projects") ? (
+                            <ProjectsSection
+                              projects={activeItem.baseResume.projects}
+                              known={known}
+                              onChange={handleProjectsChange}
+                            />
+                          ) : (
+                            <div className="rounded-xl border border-dashed border-[#ebebeb] bg-[#fafafa] p-4 flex items-center justify-between gap-3">
+                              <span className="text-xs text-neutral-500 font-mono">
+                                No Projects section in this resume
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleAddSection("projects")}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-700 bg-white hover:bg-neutral-50 border border-[#ebebeb] rounded-full shadow-2xs active:scale-95 transition-all cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add Projects</span>
+                              </button>
+                            </div>
+                          );
+                        } else if (sectionKey === "awards") {
+                          sectionNode = hasResumeSection(activeItem.baseResume, "awards") ? (
+                            <AwardsSection
+                              awards={activeItem.baseResume.awards ?? []}
+                              onChange={(awards) => handleUpdateResume({ awards })}
+                            />
+                          ) : (
+                            <div className="rounded-xl border border-dashed border-[#ebebeb] bg-[#fafafa] p-4 flex items-center justify-between gap-3">
+                              <span className="text-xs text-neutral-500 font-mono">
+                                No Awards section in this resume
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleAddSection("awards")}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-700 bg-white hover:bg-neutral-50 border border-[#ebebeb] rounded-full shadow-2xs active:scale-95 transition-all cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add Awards</span>
+                              </button>
+                            </div>
+                          );
+                        }
 
-                      {hasResumeSection(activeItem.baseResume, "skills") && (
-                        <SkillsSection
-                          categories={activeItem.baseResume.skills}
-                          onChange={(skills) => handleUpdateResume({ skills })}
-                        />
-                      )}
+                        if (!sectionNode) return null;
 
-                      {hasResumeSection(activeItem.baseResume, "experience") && (
-                        <ExperienceSection
-                          jobs={activeItem.baseResume.experience}
-                          known={known}
-                          onChange={handleExperienceChange}
-                        />
-                      )}
-
-                      {hasResumeSection(activeItem.baseResume, "projects") ? (
-                        <ProjectsSection
-                          projects={activeItem.baseResume.projects}
-                          known={known}
-                          onChange={handleProjectsChange}
-                        />
-                      ) : (
-                        <div className="rounded-xl border border-dashed border-[#ebebeb] bg-[#fafafa] p-4 flex items-center justify-between gap-3">
-                          <span className="text-xs text-neutral-500 font-mono">
-                            No Projects section in this resume
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleAddSection("projects")}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-700 bg-white hover:bg-neutral-50 border border-[#ebebeb] rounded-full shadow-2xs active:scale-95 transition-all cursor-pointer"
+                        return (
+                          <DraggableSectionWrapper
+                            key={sectionKey}
+                            sectionKey={sectionKey}
+                            isDragging={draggedSection === sectionKey}
+                            isDropTarget={
+                              dropTargetSection === sectionKey &&
+                              draggedSection !== null &&
+                              draggedSection !== sectionKey
+                            }
+                            isAnySectionDragging={draggedSection !== null}
+                            onDragStart={() => setDraggedSection(sectionKey)}
+                            onDragOver={() => {
+                              if (dropTargetSection !== sectionKey) {
+                                setDropTargetSection(sectionKey);
+                              }
+                            }}
+                            onDrop={() => {
+                              if (draggedSection && draggedSection !== sectionKey) {
+                                handleReorderSections(draggedSection, sectionKey);
+                              }
+                              setDraggedSection(null);
+                              setDropTargetSection(null);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedSection(null);
+                              setDropTargetSection(null);
+                            }}
                           >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Add Projects</span>
-                          </button>
-                        </div>
-                      )}
-
-                      {hasResumeSection(activeItem.baseResume, "awards") ? (
-                        <AwardsSection
-                          awards={activeItem.baseResume.awards ?? []}
-                          onChange={(awards) => handleUpdateResume({ awards })}
-                        />
-                      ) : (
-                        <div className="rounded-xl border border-dashed border-[#ebebeb] bg-[#fafafa] p-4 flex items-center justify-between gap-3">
-                          <span className="text-xs text-neutral-500 font-mono">
-                            No Awards section in this resume
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleAddSection("awards")}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-700 bg-white hover:bg-neutral-50 border border-[#ebebeb] rounded-full shadow-2xs active:scale-95 transition-all cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Add Awards</span>
-                          </button>
-                        </div>
-                      )}
+                            {sectionNode}
+                          </DraggableSectionWrapper>
+                        );
+                      })}
                     </div>
                   </CalibrationProvider>
                 </div>

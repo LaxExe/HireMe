@@ -180,6 +180,68 @@ export type ResumeSectionKey =
   | "projects"
   | "awards";
 
+export type OrderableResumeSectionKey = Exclude<ResumeSectionKey, "contact">;
+
+export const ORDERABLE_RESUME_SECTIONS: readonly OrderableResumeSectionKey[] = [
+  "education",
+  "skills",
+  "experience",
+  "projects",
+  "awards",
+] as const;
+
+export function getOrderedResumeSections(
+  resume?: MasterResume | null
+): OrderableResumeSectionKey[] {
+  const rawOrder =
+    resume?.format?.sectionStyle?.order ?? DEFAULT_RESUME_FORMAT.sectionStyle.order;
+  const seen = new Set<OrderableResumeSectionKey>();
+  const result: OrderableResumeSectionKey[] = [];
+
+  for (const key of rawOrder) {
+    if (
+      key !== "contact" &&
+      (ORDERABLE_RESUME_SECTIONS as readonly string[]).includes(key) &&
+      !seen.has(key)
+    ) {
+      seen.add(key);
+      result.push(key);
+    }
+  }
+
+  for (const fallback of ORDERABLE_RESUME_SECTIONS) {
+    if (!seen.has(fallback)) {
+      seen.add(fallback);
+      result.push(fallback);
+    }
+  }
+
+  return result;
+}
+
+export function reorderResumeSections(
+  resume: MasterResume,
+  fromKey: OrderableResumeSectionKey,
+  toKey: OrderableResumeSectionKey
+): ResumeFormat {
+  const baseFormat: ResumeFormat = resume.format
+    ? structuredClone(resume.format)
+    : structuredClone(DEFAULT_RESUME_FORMAT);
+  const current = getOrderedResumeSections(resume);
+  const srcIdx = current.indexOf(fromKey);
+  const dstIdx = current.indexOf(toKey);
+  if (srcIdx >= 0 && dstIdx >= 0 && srcIdx !== dstIdx) {
+    const next = [...current];
+    const [moved] = next.splice(srcIdx, 1);
+    next.splice(dstIdx, 0, moved);
+    baseFormat.sectionStyle = {
+      ...baseFormat.sectionStyle,
+      order: next,
+    };
+  }
+  return baseFormat;
+}
+
 export interface ResumeFormat {
   paperSize: "letter" | "a4";
   baseFontSizePt: 10 | 11 | 12;

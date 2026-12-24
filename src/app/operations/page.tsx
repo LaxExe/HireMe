@@ -55,6 +55,7 @@ import type {
   ProjectSelectionEntry,
 } from "@/lib/resume/types";
 import {
+  buildCombinedProjectBankFromResumes,
   emptyProjectBank,
   materializeProjectSelection,
   saveProjectBank,
@@ -62,6 +63,7 @@ import {
   subscribeProjectBank,
 } from "@/lib/resume/projectBank";
 import DefaultPicksBar from "@/components/resume/DefaultPicksBar";
+import RecommendationCarousel from "@/components/resume/RecommendationCarousel";
 import ProjectBankModeToggle, {
   useProjectBankMode,
 } from "@/components/resume/ProjectBankModeToggle";
@@ -256,6 +258,11 @@ export default function OperationsPage() {
 
   const hasValidResume = Boolean(resume && !isEmptyResume(resume));
 
+  const combinedProjectBank = React.useMemo(
+    () => buildCombinedProjectBankFromResumes(projectBank, masterResumes),
+    [projectBank, masterResumes]
+  );
+
   const executeAnalysisAndLarp = (
     targetJd: string,
     currentResume: MasterResume,
@@ -264,7 +271,7 @@ export default function OperationsPage() {
     overrideProjectBankMode?: boolean
   ) => {
     const useBank = overrideProjectBankMode ?? projectBankEnabled;
-    const activeBankProjects = useBank ? projectBank.projects : undefined;
+    const activeBankProjects = useBank ? combinedProjectBank.projects : undefined;
     const defaultPicksMap = buildCompanyDefaultPicksMap(currentResume, user.uid);
     const alignment = runLarpAlignmentPipeline(targetJd, currentResume, {
       jdId: roleName || undefined,
@@ -281,7 +288,7 @@ export default function OperationsPage() {
       useBank && activeBankProjects && activeBankProjects.length > 0
         ? {
             ...currentResume,
-            projects: materializeProjectSelection(projectBank, recEntries),
+            projects: materializeProjectSelection(combinedProjectBank, recEntries),
           }
         : currentResume;
     const kwResult = matchJobDescriptionWithResume(targetJd, evalResume);
@@ -1157,12 +1164,20 @@ export default function OperationsPage() {
                       : "No bullet injections passed the LLM sense check or remaining line slack constraints."}
                   </p>
                 ) : (
-                  <div className="space-y-3">
-                    {larpRun.bulletProposals.map((prop) => {
+                  <RecommendationCarousel
+                    items={larpRun.bulletProposals}
+                    getKey={(prop) => prop.bulletId}
+                    getLabel={(prop) =>
+                      prop.injectedKeywords[0]
+                        ? `+${prop.injectedKeywords[0]}`
+                        : prop.containerTitle
+                    }
+                    isSelected={(prop) => acceptedBullets.has(prop.bulletId)}
+                    resetKey={larpRun.runMetadata.timestamp}
+                    renderItem={(prop) => {
                       const isSelected = acceptedBullets.has(prop.bulletId);
                       return (
                         <div
-                          key={prop.bulletId}
                           className={`rounded-xl border p-4 space-y-3 transition-colors ${
                             isSelected
                               ? "border-neutral-900 bg-white"
@@ -1319,11 +1334,12 @@ export default function OperationsPage() {
                           </div>
                         </div>
                       );
-                    })}
-                  </div>
+                    }}
+                  />
                 )}
 
-                {/* Step 4: Malleable 1-Line Bullets (JD-Focused Synthesis + Default Picks) */}
+                {/* Step 4: Malleable 1-Line Bullets (Hidden when malleableLines === 0) */}
+                {(resume?.calibration?.malleableLines ?? 1) > 0 && (
                 <div className="border-t border-[#ebebeb] pt-4 space-y-3">
                   <div className="flex items-center justify-between gap-3 flex-wrap">
                     <div>
@@ -1356,8 +1372,16 @@ export default function OperationsPage() {
                       No candidate containers found to synthesize malleable lines for this resume.
                     </p>
                   ) : (
-                    <div className="space-y-2.5">
-                      {larpRun.malleableBullets.map((mb) => {
+                    <RecommendationCarousel
+                      items={larpRun.malleableBullets}
+                      getKey={(mb) => mb.id}
+                      getLabel={(mb) =>
+                        mb.targetContainerTitle.split(" · ").pop()?.trim() ||
+                        mb.targetContainerTitle
+                      }
+                      isSelected={(mb) => acceptedMalleable.has(mb.id)}
+                      resetKey={larpRun.runMetadata.timestamp}
+                      renderItem={(mb) => {
                         const isSelected = acceptedMalleable.has(mb.id);
                         const isTopPick = larpRun.aiRecommendation?.topPickId === mb.id;
                         const activeOptId =
@@ -1366,7 +1390,6 @@ export default function OperationsPage() {
                           mb.options?.find((o) => o.id === activeOptId) || mb.options?.[0];
                         return (
                           <div
-                            key={mb.id}
                             className={`rounded-xl border p-4 space-y-3 transition-colors ${
                               isSelected
                                 ? "border-neutral-900 bg-white"
@@ -1478,8 +1501,21 @@ export default function OperationsPage() {
                                   Choose Phrasing Option ({mb.options.length} low-stretch 1-line options for{" "}
                                   {mb.roleContextSummary})
                                 </span>
-                                <div className="space-y-1.5">
-                                  {mb.options.map((opt, optIdx) => {
+                                <RecommendationCarousel
+                                  compact
+                                  items={mb.options}
+                                  getKey={(opt) => opt.id}
+                                  getLabel={(opt, optIdx) => {
+                                    const isDef = Boolean(
+                                      opt.isDefaultPick ||
+                                        opt.source === "default" ||
+                                        opt.styleLabel === "Default Pick"
+                                    );
+                                    return isDef ? "Default Pick" : `Rec ${optIdx + 1}`;
+                                  }}
+                                  isSelected={(opt) => opt.id === (activeOpt?.id ?? "")}
+                                  resetKey={`${larpRun.runMetadata.timestamp}-${mb.id}`}
+                                  renderItem={(opt, optIdx) => {
                                     const isChosenOpt = opt.id === (activeOpt?.id ?? "");
                                     const isEditingOpt = editingMalleableOptId === opt.id;
                                     const isDefaultOption = Boolean(
@@ -1492,7 +1528,6 @@ export default function OperationsPage() {
                                       mb.targetContainerTitle;
                                     return (
                                       <div
-                                        key={opt.id}
                                         onClick={() => {
                                           setSelectedMalleableOption((prev) => ({
                                             ...prev,
@@ -1638,8 +1673,8 @@ export default function OperationsPage() {
                                         </p>
                                       </div>
                                     );
-                                  })}
-                                </div>
+                                  }}
+                                />
                               </div>
                             ))}
 
@@ -1648,21 +1683,24 @@ export default function OperationsPage() {
                             </p>
                           </div>
                         );
-                      })}
-                    </div>
+                      }}
+                    />
                   )}
                 </div>
+                )}
 
                 {/* Step 5: Project Bank AI Recommendation & Manual Override (Project Bank Mode Only) */}
                 {projectBankEnabled && resume && (
                   <ProjectPickerPanel
-                    bank={projectBank}
+                    bank={combinedProjectBank}
                     baseResume={resume}
                     selectedEntries={selectedProjects}
                     activePresetId={activeProjectPresetId}
                     recommendation={larpRun.projectRecommendation}
                     activeMalleableLines={
-                      acceptedMalleable.size > 0
+                      (resume.calibration?.malleableLines ?? 1) <= 0
+                        ? 0
+                        : acceptedMalleable.size > 0
                         ? acceptedMalleable.size
                         : resume.calibration?.malleableLines ?? 1
                     }
@@ -1672,7 +1710,7 @@ export default function OperationsPage() {
                       if (jobDescription.trim()) {
                         const evalRes = {
                           ...resume,
-                          projects: materializeProjectSelection(projectBank, entries),
+                          projects: materializeProjectSelection(combinedProjectBank, entries),
                         };
                         setMatchResult(matchJobDescriptionWithResume(jobDescription.trim(), evalRes));
                       }

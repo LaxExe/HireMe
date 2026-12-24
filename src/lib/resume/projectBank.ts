@@ -6,6 +6,7 @@ import { emptyProjectBank, normalizeProjectBankData } from "./projectBankModel";
 
 export {
   applyProjectSelectionToResume,
+  buildCombinedProjectBankFromResumes,
   convertResumeProjectToBankProject,
   emptyProjectBank,
   findMatchingBankProject,

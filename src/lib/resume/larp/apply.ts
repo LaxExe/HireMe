@@ -150,7 +150,8 @@ export function applyLarpMutationsToResume(
     });
   }
 
-  if (acceptedMalleableIds && acceptedMalleableIds.size > 0) {
+  const allowMalleable = (resume.calibration?.malleableLines ?? 1) > 0;
+  if (allowMalleable && acceptedMalleableIds && acceptedMalleableIds.size > 0) {
     for (const mb of alignment.malleableBullets) {
       if (!acceptedMalleableIds.has(mb.id)) continue;
       const chosenOptId = selectedMalleableOptionBySlotId?.[mb.id];
