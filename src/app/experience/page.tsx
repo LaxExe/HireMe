@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { FileText, Plus, Trash2, Pencil, Check } from "lucide-react";
+import { FileText, Plus, Trash2, Pencil, Check, Eye, AlertTriangle, X, RotateCw } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import {
   saveMasterResumes,
@@ -28,7 +28,11 @@ import {
   seedProjectBankFromResumes,
   subscribeProjectBank,
 } from "@/lib/resume/projectBank";
-import { downloadResumePdf, downloadResumeTex } from "@/lib/resume/exportPdf";
+import {
+  compileResumePdfWithMeta,
+  downloadResumePdf,
+  downloadResumeTex,
+} from "@/lib/resume/exportPdf";
 import ResumeImporter from "@/components/resume/ResumeImporter";
 import ResumeTree from "@/components/resume/ResumeTree";
 import CalibrationBar from "@/components/resume/CalibrationBar";
@@ -55,6 +59,11 @@ export default function ExperiencePage() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportName, setExportName] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [visualizeModalOpen, setVisualizeModalOpen] = useState(false);
+  const [visualizing, setVisualizing] = useState(false);
+  const [visualizedPdfUrl, setVisualizedPdfUrl] = useState<string | null>(null);
+  const [visualizedPageCount, setVisualizedPageCount] = useState<number | null>(null);
+  const [visualizedEngine, setVisualizedEngine] = useState<"texlive" | "local" | null>(null);
   const [renamingActive, setRenamingActive] = useState(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const skipSave = useRef(true);
@@ -186,6 +195,34 @@ export default function ExperiencePage() {
     setActiveResumeId(targetId);
     setImporting(false);
     setRenamingActive(false);
+    if (visualizedPdfUrl) {
+      URL.revokeObjectURL(visualizedPdfUrl);
+      setVisualizedPdfUrl(null);
+      setVisualizedPageCount(null);
+      setVisualizedEngine(null);
+    }
+    setVisualizeModalOpen(false);
+  };
+
+  const handleVisualizeResume = async () => {
+    if (!activeResume || visualizing) return;
+    setVisualizeModalOpen(true);
+    setVisualizing(true);
+    try {
+      const result = await compileResumePdfWithMeta(activeResume);
+      setVisualizedPdfUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return result.blobUrl;
+      });
+      setVisualizedPageCount(result.pageCount);
+      setVisualizedEngine(result.engine);
+    } finally {
+      setVisualizing(false);
+    }
+  };
+
+  const handleCloseVisualizer = () => {
+    setVisualizeModalOpen(false);
   };
 
   const handleCreateNewResume = () => {
@@ -368,6 +405,15 @@ export default function ExperiencePage() {
                   className="px-3.5 py-1.5 text-xs font-medium text-neutral-700 bg-white hover:bg-neutral-50 border border-[#ebebeb] rounded-full shadow-2xs active:scale-95 transition-all cursor-pointer"
                 >
                   Replace .tex
+                </button>
+                <button
+                  type="button"
+                  disabled={visualizing}
+                  onClick={handleVisualizeResume}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-neutral-800 bg-white hover:bg-neutral-50 border border-[#ebebeb] rounded-full shadow-2xs disabled:opacity-50 active:scale-95 transition-all cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5 text-neutral-600" />
+                  <span>{visualizing ? "Rendering..." : "Visualize"}</span>
                 </button>
                 <button
                   type="button"
@@ -665,6 +711,73 @@ export default function ExperiencePage() {
               </div>
             </div>
           )
+        )}
+
+        {visualizeModalOpen && activeResume && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-3 sm:p-6 animate-fadeIn"
+            onClick={handleCloseVisualizer}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-5xl h-[90vh] flex flex-col rounded-xl border border-[#ebebeb] bg-white shadow-modal overflow-hidden animate-scaleIn"
+            >
+              <div className="px-4 sm:px-5 py-3 border-b border-[#ebebeb] flex items-center justify-between gap-3 flex-wrap bg-[#fafafa]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Eye className="w-3.5 h-3.5 text-neutral-700 shrink-0" />
+                  <span className="font-mono text-[11px] font-semibold text-neutral-900 truncate">
+                    PDF Visualizer · {activeResume.name || "Master Resume"}
+                  </span>
+                  {visualizedPageCount !== null && (
+                    visualizedPageCount > 1 ? (
+                      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded">
+                        <AlertTriangle className="w-3 h-3 text-red-600" />
+                        <span>{visualizedPageCount} pages</span>
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                        1 page{visualizedEngine ? ` · ${visualizedEngine}` : ""}
+                      </span>
+                    )
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={visualizing}
+                    onClick={handleVisualizeResume}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium text-neutral-800 bg-white hover:bg-neutral-100 border border-[#ebebeb] rounded-full disabled:opacity-40 active:scale-95 transition-all cursor-pointer"
+                  >
+                    <RotateCw className={`w-3 h-3 ${visualizing ? "animate-spin" : ""}`} />
+                    <span>{visualizing ? "Rendering..." : "Refresh"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCloseVisualizer}
+                    aria-label="Close PDF visualizer"
+                    className="p-1.5 text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 rounded-full active:scale-95 transition-all cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 bg-neutral-100 relative">
+                {visualizing && !visualizedPdfUrl ? (
+                  <div className="h-full flex items-center justify-center text-xs font-mono text-neutral-500">
+                    Compiling LaTeX PDF preview...
+                  </div>
+                ) : visualizedPdfUrl ? (
+                  <iframe
+                    src={visualizedPdfUrl}
+                    title={`PDF Preview - ${activeResume.name || "Master Resume"}`}
+                    className="w-full h-full border-0"
+                  />
+                ) : null}
+              </div>
+            </div>
+          </div>
         )}
 
         {exportModalOpen && activeResume && (
