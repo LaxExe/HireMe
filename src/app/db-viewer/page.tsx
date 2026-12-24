@@ -36,6 +36,7 @@ import {
 import { buildCompanyDefaultPicksMap } from "@/lib/resume/defaultMalleablePicks";
 import type { MasterResume, ProjectBankStoreData } from "@/lib/resume/types";
 import {
+  buildCombinedProjectBankFromResumes,
   emptyProjectBank,
   readLocalProjectBankEnabled,
   subscribeProjectBank,
@@ -658,7 +659,9 @@ export default function DbViewerPage() {
       const effectiveJd = resolvedJd || job.jobTitle;
       const defaultPicksMap = buildCompanyDefaultPicksMap(activeBaseResume, user.uid);
       const useBank = projectBankEnabled || readLocalProjectBankEnabled(user.uid);
-      const bankProjects = useBank && projectBank.projects.length > 0 ? projectBank.projects : undefined;
+      const combinedBank = buildCombinedProjectBankFromResumes(projectBank, masterResumes);
+      const bankProjects =
+        useBank && combinedBank.projects.length > 0 ? combinedBank.projects : undefined;
 
       let alignment = runLarpAlignmentPipeline(effectiveJd, activeBaseResume, {
         jdId: job.jobTitle || undefined,

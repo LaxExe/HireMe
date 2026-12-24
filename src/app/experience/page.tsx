@@ -14,8 +14,11 @@ import { knownTools, uid } from "@/lib/resume/utils";
 import {
   DEFAULT_RESUME_FORMAT,
   emptyResume,
+  getOrderedResumeSections,
   hasResumeSection,
+  reorderResumeSections,
   type MasterResume,
+  type OrderableResumeSectionKey,
   type ProjectBankStoreData,
 } from "@/lib/resume/types";
 import {
@@ -39,6 +42,7 @@ import ProjectBankModeToggle, {
   useProjectBankMode,
 } from "@/components/resume/ProjectBankModeToggle";
 import AwardsSection from "@/components/resume/AwardsSection";
+import DraggableSectionWrapper from "@/components/resume/DraggableSectionWrapper";
 
 export default function ExperiencePage() {
   const router = useRouter();
@@ -57,6 +61,8 @@ export default function ExperiencePage() {
   const { projectBankEnabled, setProjectBankEnabled } = useProjectBankMode(user?.uid);
   const [projectBank, setProjectBank] = useState<ProjectBankStoreData>(emptyProjectBank);
   const [projectBankLoaded, setProjectBankLoaded] = useState(false);
+  const [draggedSection, setDraggedSection] = useState<OrderableResumeSectionKey | null>(null);
+  const [dropTargetSection, setDropTargetSection] = useState<OrderableResumeSectionKey | null>(null);
 
   useEffect(() => {
     if (!loading && !user) router.push("/login");
@@ -314,6 +320,15 @@ export default function ExperiencePage() {
   const activeIsEmpty = !activeResume || isEmptyResume(activeResume);
   const showImporter = activeIsEmpty || importing;
   const fmt = activeResume?.format ?? DEFAULT_RESUME_FORMAT;
+  const orderedSections = getOrderedResumeSections(activeResume);
+
+  const handleReorderSections = (
+    fromKey: OrderableResumeSectionKey,
+    toKey: OrderableResumeSectionKey
+  ) => {
+    if (!activeResume || fromKey === toKey) return;
+    update({ format: reorderResumeSections(activeResume, fromKey, toKey) });
+  };
 
   return (
     <CalibrationProvider
@@ -538,7 +553,10 @@ export default function ExperiencePage() {
             <div className="grid grid-cols-1 lg:grid-cols-[200px_minmax(0,1fr)] gap-8">
               <aside className="hidden lg:block">
                 <div className="sticky top-24 max-h-[calc(100vh-8rem)] overflow-y-auto pr-2">
-                  <ResumeTree resume={activeResume} />
+                  <ResumeTree
+                    resume={activeResume}
+                    onReorderSections={handleReorderSections}
+                  />
                 </div>
               </aside>
 
@@ -550,51 +568,100 @@ export default function ExperiencePage() {
                     onChange={(contact) => update({ contact })}
                   />
                 )}
-                {hasResumeSection(activeResume, "education") && (
-                  <EducationSection
-                    items={activeResume.education}
-                    onChange={(education) => update({ education })}
-                  />
-                )}
-                {hasResumeSection(activeResume, "skills") && (
-                  <SkillsSection
-                    categories={activeResume.skills}
-                    onChange={(skills) => update({ skills })}
-                  />
-                )}
-                {hasResumeSection(activeResume, "experience") && (
-                  <ExperienceSection
-                    jobs={activeResume.experience}
-                    known={known}
-                    onChange={(experience) => update({ experience })}
-                  />
-                )}
-                {projectBankEnabled ? (
-                  <ProjectBankSection
-                    bank={projectBank}
-                    activeResume={activeResume}
-                    known={known}
-                    onChangeBank={(nextBank) => {
-                      setProjectBank(nextBank);
-                      saveProjectBank(user.uid, nextBank);
-                    }}
-                    onChangeResumeProjects={(projects) => update({ projects })}
-                  />
-                ) : (
-                  hasResumeSection(activeResume, "projects") && (
-                    <ProjectsSection
-                      projects={activeResume.projects}
-                      known={known}
-                      onChange={(projects) => update({ projects })}
-                    />
-                  )
-                )}
-                {hasResumeSection(activeResume, "awards") && (
-                  <AwardsSection
-                    awards={activeResume.awards ?? []}
-                    onChange={(awards) => update({ awards })}
-                  />
-                )}
+                {orderedSections.map((sectionKey) => {
+                  let sectionNode: React.ReactNode = null;
+                  if (sectionKey === "education" && hasResumeSection(activeResume, "education")) {
+                    sectionNode = (
+                      <EducationSection
+                        items={activeResume.education}
+                        onChange={(education) => update({ education })}
+                      />
+                    );
+                  } else if (sectionKey === "skills" && hasResumeSection(activeResume, "skills")) {
+                    sectionNode = (
+                      <SkillsSection
+                        categories={activeResume.skills}
+                        onChange={(skills) => update({ skills })}
+                      />
+                    );
+                  } else if (
+                    sectionKey === "experience" &&
+                    hasResumeSection(activeResume, "experience")
+                  ) {
+                    sectionNode = (
+                      <ExperienceSection
+                        jobs={activeResume.experience}
+                        known={known}
+                        onChange={(experience) => update({ experience })}
+                      />
+                    );
+                  } else if (sectionKey === "projects") {
+                    if (projectBankEnabled) {
+                      sectionNode = (
+                        <ProjectBankSection
+                          bank={projectBank}
+                          activeResume={activeResume}
+                          known={known}
+                          onChangeBank={(nextBank) => {
+                            setProjectBank(nextBank);
+                            saveProjectBank(user.uid, nextBank);
+                          }}
+                          onChangeResumeProjects={(projects) => update({ projects })}
+                        />
+                      );
+                    } else if (hasResumeSection(activeResume, "projects")) {
+                      sectionNode = (
+                        <ProjectsSection
+                          projects={activeResume.projects}
+                          known={known}
+                          onChange={(projects) => update({ projects })}
+                        />
+                      );
+                    }
+                  } else if (sectionKey === "awards" && hasResumeSection(activeResume, "awards")) {
+                    sectionNode = (
+                      <AwardsSection
+                        awards={activeResume.awards ?? []}
+                        onChange={(awards) => update({ awards })}
+                      />
+                    );
+                  }
+
+                  if (!sectionNode) return null;
+
+                  return (
+                    <DraggableSectionWrapper
+                      key={sectionKey}
+                      sectionKey={sectionKey}
+                      isDragging={draggedSection === sectionKey}
+                      isDropTarget={
+                        dropTargetSection === sectionKey &&
+                        draggedSection !== null &&
+                        draggedSection !== sectionKey
+                      }
+                      isAnySectionDragging={draggedSection !== null}
+                      onDragStart={() => setDraggedSection(sectionKey)}
+                      onDragOver={() => {
+                        if (dropTargetSection !== sectionKey) {
+                          setDropTargetSection(sectionKey);
+                        }
+                      }}
+                      onDrop={() => {
+                        if (draggedSection && draggedSection !== sectionKey) {
+                          handleReorderSections(draggedSection, sectionKey);
+                        }
+                        setDraggedSection(null);
+                        setDropTargetSection(null);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedSection(null);
+                        setDropTargetSection(null);
+                      }}
+                    >
+                      {sectionNode}
+                    </DraggableSectionWrapper>
+                  );
+                })}
               </div>
             </div>
           )

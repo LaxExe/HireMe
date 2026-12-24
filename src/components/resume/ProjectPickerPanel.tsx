@@ -70,7 +70,7 @@ export default function ProjectPickerPanel({
   compiledPdfPageCount,
   onChangeSelection,
   onSavePreset,
-  title = "Projects & Cases",
+  title = "Projects",
 }: ProjectPickerPanelProps) {
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -277,14 +277,23 @@ export default function ProjectPickerPanel({
             <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-800 font-medium">
               Selected: {budget.projectsUsedLines}L
             </span>
-            <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-600">
-              Space w/ malleable ({budget.malleableLinesReserved}L):{" "}
-              <strong className="text-neutral-900">{budget.freeLinesWithMalleable}L</strong>
-            </span>
-            <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-600">
-              Space w/o malleable:{" "}
-              <strong className="text-neutral-900">{budget.freeLinesWithoutMalleable}L</strong>
-            </span>
+            {budget.malleableLinesReserved > 0 ? (
+              <>
+                <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-600">
+                  Space w/ malleable ({budget.malleableLinesReserved}L):{" "}
+                  <strong className="text-neutral-900">{budget.freeLinesWithMalleable}L</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-600">
+                  Space w/o malleable:{" "}
+                  <strong className="text-neutral-900">{budget.freeLinesWithoutMalleable}L</strong>
+                </span>
+              </>
+            ) : (
+              <span className="px-2 py-0.5 rounded bg-white border border-[#ebebeb] text-neutral-600">
+                Available project space:{" "}
+                <strong className="text-neutral-900">{budget.freeLinesWithoutMalleable}L</strong>
+              </span>
+            )}
           </div>
 
           {exceedsOnePage ? (
@@ -315,7 +324,7 @@ export default function ProjectPickerPanel({
                 : `Current selection + ${activeMalleableLines} active malleable line${
                     activeMalleableLines === 1 ? "" : "s"
                   } overflows page 1 by ~${budget.overflowLinesCurrent}L.`}{" "}
-              Switch to a shorter Case, uncheck an optional bullet, or drop a project to fit cleanly.
+              Uncheck an optional bullet or drop a project to fit cleanly.
             </span>
           </div>
         )}
@@ -530,48 +539,50 @@ export default function ProjectPickerPanel({
                   </p>
                 )}
 
-                {/* Case Switcher Pills */}
-                <div className="pl-6 flex items-center gap-1.5 flex-wrap">
-                  {project.cases.map((c) => {
-                    const isCaseActive = c.id === activeCase.id;
-                    const cFp = measureProjectCaseFootprint(c.bullets, fmt, {
-                      isFirstProject: idx === 0,
-                    });
-                    const isAiCase = ranked?.recommendedCaseId === c.id;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => handleSelectCaseForProject(project, c.id)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border active:scale-95 transition-all cursor-pointer ${
-                          isCaseActive
-                            ? "bg-neutral-900 text-white border-neutral-900 shadow-2xs"
-                            : "bg-[#fafafa] text-neutral-700 border-[#ebebeb] hover:border-neutral-300"
-                        }`}
-                      >
-                        <span>{c.name}</span>
-                        <span
-                          className={`font-mono text-[10px] ${
-                            isCaseActive ? "text-neutral-300" : "text-neutral-400"
+                {/* Saved Version Switcher (only shown if a legacy project has multiple versions) */}
+                {project.cases.length > 1 && (
+                  <div className="pl-6 flex items-center gap-1.5 flex-wrap">
+                    {project.cases.map((c) => {
+                      const isCaseActive = c.id === activeCase.id;
+                      const cFp = measureProjectCaseFootprint(c.bullets, fmt, {
+                        isFirstProject: idx === 0,
+                      });
+                      const isAiCase = ranked?.recommendedCaseId === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => handleSelectCaseForProject(project, c.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border active:scale-95 transition-all cursor-pointer ${
+                            isCaseActive
+                              ? "bg-neutral-900 text-white border-neutral-900 shadow-2xs"
+                              : "bg-[#fafafa] text-neutral-700 border-[#ebebeb] hover:border-neutral-300"
                           }`}
                         >
-                          {cFp.lineEquivalents}L
-                        </span>
-                        {isAiCase && project.cases.length > 1 && (
+                          <span>{c.name}</span>
                           <span
-                            className={`font-mono text-[9px] px-1 rounded ${
-                              isCaseActive
-                                ? "bg-white/20 text-white"
-                                : "bg-neutral-200 text-neutral-700"
+                            className={`font-mono text-[10px] ${
+                              isCaseActive ? "text-neutral-300" : "text-neutral-400"
                             }`}
                           >
-                            AI
+                            {cFp.lineEquivalents}L
                           </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                          {isAiCase && (
+                            <span
+                              className={`font-mono text-[9px] px-1 rounded ${
+                                isCaseActive
+                                  ? "bg-white/20 text-white"
+                                  : "bg-neutral-200 text-neutral-700"
+                              }`}
+                            >
+                              AI
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Active Case Tech Stack */}
                 {activeCase.techStack.length > 0 && (
@@ -713,23 +724,44 @@ export default function ProjectPickerPanel({
                             Match {ranked.score}
                           </span>
                         )}
-                        {project.cases.map((c) => {
-                          const cFp = measureProjectCaseFootprint(c.bullets, fmt, {
-                            isFirstProject: false,
-                          });
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => handleSelectCaseForProject(project, c.id)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-white hover:bg-neutral-900 text-neutral-700 hover:text-white border border-[#ebebeb] hover:border-neutral-900 active:scale-95 transition-all cursor-pointer"
-                            >
-                              <Plus className="w-2.5 h-2.5" />
-                              <span>{c.name}</span>
-                              <span className="opacity-60">{cFp.lineEquivalents}L</span>
-                            </button>
-                          );
-                        })}
+                        {project.cases.length <= 1 ? (
+                          (() => {
+                            const c = project.cases[0];
+                            if (!c) return null;
+                            const cFp = measureProjectCaseFootprint(c.bullets, fmt, {
+                              isFirstProject: false,
+                            });
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleSelectCaseForProject(project, c.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-white hover:bg-neutral-900 text-neutral-700 hover:text-white border border-[#ebebeb] hover:border-neutral-900 active:scale-95 transition-all cursor-pointer"
+                              >
+                                <Plus className="w-2.5 h-2.5" />
+                                <span>Add</span>
+                                <span className="opacity-60">{cFp.lineEquivalents}L</span>
+                              </button>
+                            );
+                          })()
+                        ) : (
+                          project.cases.map((c) => {
+                            const cFp = measureProjectCaseFootprint(c.bullets, fmt, {
+                              isFirstProject: false,
+                            });
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => handleSelectCaseForProject(project, c.id)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-white hover:bg-neutral-900 text-neutral-700 hover:text-white border border-[#ebebeb] hover:border-neutral-900 active:scale-95 transition-all cursor-pointer"
+                              >
+                                <Plus className="w-2.5 h-2.5" />
+                                <span>{c.name}</span>
+                                <span className="opacity-60">{cFp.lineEquivalents}L</span>
+                              </button>
+                            );
+                          })
+                        )}
                       </div>
                     </div>
 

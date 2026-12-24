@@ -141,18 +141,32 @@ export function getResumeLayoutMetrics(
       ? (fmt.baseFontSizePt + 5) * scale
       : (fmt.baseFontSizePt + 3) * scale;
 
+  // LaTeX \usepackage[scaled=...]{helvet} scales glyph widths, NOT \baselineskip.
+  // Match standard article class baselineskips (10pt -> 12/11, 11pt -> 13.6/12, 12pt -> 14.5/13.6).
+  const baseLeadingPt =
+    fmt.baseFontSizePt <= 10 ? 12.0 : fmt.baseFontSizePt === 11 ? 13.6 : 14.5;
+  const smallLeadingPt =
+    fmt.baseFontSizePt <= 10 ? 11.0 : fmt.baseFontSizePt === 11 ? 12.0 : 13.6;
+
   const bulletPt = fmt.bulletStyle.smallText ? smallPt : basePt;
-  const indentPt = Math.max(10, fmt.bulletStyle.leftMarginIn * 72);
-  const bulletAvailWidth = contentWidth - indentPt;
-  const lineFactor = 1.18 * (fmt.lineSpread || 1.0);
-  const bulletLinePt = bulletPt * lineFactor;
+  const baseIndentPt = Math.max(10, fmt.bulletStyle.leftMarginIn * 72);
+  // In subheading-macro layout, \resumeItemListStart is nested inside \resumeSubHeadingListStart
+  // (leftmargin=0.15in + nested itemize leftmarginii ~2.0em), narrowing the bullet text box.
+  const nestedBulletIndentPt =
+    fmt.entryStyle.layout === "subheading-macro" ? baseIndentPt + basePt * 1.9 : baseIndentPt;
+  const indentPt = nestedBulletIndentPt;
+  const bulletAvailWidth = Math.max(120, contentWidth - indentPt);
+  const lineSpread = fmt.lineSpread || 1.0;
+  const lineFactor = 1.2 * lineSpread;
+  const bulletLinePt = (fmt.bulletStyle.smallText ? smallLeadingPt : baseLeadingPt) * lineSpread;
   const lineUnitPt = bulletLinePt + fmt.bulletStyle.itemSepPt;
 
   const spaceAbove = fmt.sectionStyle.spaceAbovePt ?? 7;
   const spaceBelow = fmt.sectionStyle.spaceBelowPt ?? 4;
   const sectionHeadingPt =
-    spaceAbove + sectionPt * 0.85 + (fmt.sectionStyle.hasRule ? 3.5 : 0) + spaceBelow;
-  const projectHeaderRowPt = (fmt.bulletStyle.smallText ? smallPt + 0.5 : basePt) * lineFactor;
+    spaceAbove + sectionPt * 0.95 + (fmt.sectionStyle.hasRule ? 4.5 : 0) + spaceBelow;
+  const projectHeaderRowPt =
+    (fmt.bulletStyle.smallText ? smallLeadingPt : baseLeadingPt) * lineSpread;
 
   return {
     fmt,

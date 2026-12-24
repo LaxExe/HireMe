@@ -403,101 +403,71 @@ function BankProjectCard({
           </div>
         )}
 
-        {/* Unlimited Case Switcher Strip */}
-        <div className="pl-6 pt-1 flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {project.cases.map((c) => {
-              const isSelected = c.id === activeCase.id;
-              const fp = measureProjectCaseFootprint(c.bullets, format, { isFirstProject: true });
-              const hasOpt = c.bullets.some((b) => b.optional);
-              return (
-                <div
-                  key={c.id}
-                  className={`inline-flex items-center rounded-full border transition-all duration-150 ${
-                    isSelected
-                      ? "bg-neutral-900 text-white border-neutral-900 shadow-2xs"
-                      : "bg-[#fafafa] text-neutral-700 border-[#ebebeb] hover:bg-neutral-100 hover:border-neutral-300"
-                  }`}
-                >
-                  {renamingCaseId === c.id ? (
-                    <input
-                      type="text"
-                      autoFocus
-                      value={caseNameDraft}
-                      onChange={(e) => setCaseNameDraft(e.target.value)}
-                      onBlur={handleCommitCaseRename}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") handleCommitCaseRename();
-                        if (e.key === "Escape") setRenamingCaseId(null);
-                      }}
-                      className="px-2.5 py-0.5 text-[11px] font-medium bg-white text-neutral-900 rounded-full w-28 focus:outline-none"
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchCase(c.id)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-full active:scale-95 transition-all cursor-pointer"
-                    >
-                      <span>{c.name}</span>
-                      <span
-                        className={`font-mono text-[10px] ${
-                          isSelected ? "text-neutral-300" : "text-neutral-400"
-                        }`}
+        {/* Legacy Version Switcher (only shown if a project already has multiple saved versions) */}
+        {project.cases.length > 1 && (
+          <div className="pl-6 pt-1 flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {project.cases.map((c) => {
+                const isSelected = c.id === activeCase.id;
+                const fp = measureProjectCaseFootprint(c.bullets, format, { isFirstProject: true });
+                const hasOpt = c.bullets.some((b) => b.optional);
+                return (
+                  <div
+                    key={c.id}
+                    className={`inline-flex items-center rounded-full border transition-all duration-150 ${
+                      isSelected
+                        ? "bg-neutral-900 text-white border-neutral-900 shadow-2xs"
+                        : "bg-[#fafafa] text-neutral-700 border-[#ebebeb] hover:bg-neutral-100 hover:border-neutral-300"
+                    }`}
+                  >
+                    {renamingCaseId === c.id ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={caseNameDraft}
+                        onChange={(e) => setCaseNameDraft(e.target.value)}
+                        onBlur={handleCommitCaseRename}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleCommitCaseRename();
+                          if (e.key === "Escape") setRenamingCaseId(null);
+                        }}
+                        className="px-2.5 py-0.5 text-[11px] font-medium bg-white text-neutral-900 rounded-full w-28 focus:outline-none"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchCase(c.id)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-full active:scale-95 transition-all cursor-pointer"
                       >
-                        {hasOpt
-                          ? `${fp.mandatoryLineEquivalents}–${fp.lineEquivalents}L`
-                          : `${fp.lineEquivalents}L`}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+                        <span>{c.name}</span>
+                        <span
+                          className={`font-mono text-[10px] ${
+                            isSelected ? "text-neutral-300" : "text-neutral-400"
+                          }`}
+                        >
+                          {hasOpt
+                            ? `${fp.mandatoryLineEquivalents}–${fp.lineEquivalents}L`
+                            : `${fp.lineEquivalents}L`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
 
-            <button
-              type="button"
-              onClick={handleAddCase}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-dashed border-[#d4d4d4] text-[11px] font-mono text-neutral-500 hover:text-neutral-900 hover:border-neutral-900 active:scale-95 transition-all cursor-pointer"
-            >
-              <Plus className="w-3 h-3" />
-              <span>Case</span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setRenamingCaseId(activeCase.id);
-                setCaseNameDraft(activeCase.name);
-              }}
-              title="Rename active case"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[10px] text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 active:scale-95 transition-all cursor-pointer"
-            >
-              <Pencil className="w-2.5 h-2.5" />
-              <span>Rename</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleDuplicateCase}
-              title="Duplicate active case into a new variant"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[10px] text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 active:scale-95 transition-all cursor-pointer"
-            >
-              <Copy className="w-2.5 h-2.5" />
-              <span>Clone</span>
-            </button>
-            {project.cases.length > 1 && (
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => handleDeleteCase(activeCase.id)}
-                title="Delete active case"
+                title="Delete active version"
                 className="p-1 rounded text-neutral-400 hover:text-red-600 hover:bg-red-50 active:scale-95 transition-all cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
               </button>
-            )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Active Case Tech Stack & Line Summary */}
         <div className="pl-6 space-y-1.5">
@@ -976,12 +946,20 @@ export default function ProjectBankSection({
             <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-700">
               On resume: {budget.projectsUsedLines}L
             </span>
-            <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-600">
-              With malleable ({budget.malleableLinesReserved}L): {budget.freeLinesWithMalleable}L space
-            </span>
-            <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-600">
-              Without malleable: {budget.freeLinesWithoutMalleable}L space
-            </span>
+            {budget.malleableLinesReserved > 0 ? (
+              <>
+                <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-600">
+                  With malleable ({budget.malleableLinesReserved}L): {budget.freeLinesWithMalleable}L space
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-600">
+                  Without malleable: {budget.freeLinesWithoutMalleable}L space
+                </span>
+              </>
+            ) : (
+              <span className="px-2 py-0.5 rounded bg-[#fafafa] border border-[#ebebeb] text-neutral-600">
+                Available space: {budget.freeLinesWithoutMalleable}L
+              </span>
+            )}
           </div>
 
           {budget.exceedsOnePage ? (

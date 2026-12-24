@@ -342,6 +342,89 @@ export function seedProjectBankFromResumes(
   return { bank, seeded: true };
 }
 
+function projectContentSignature(
+  name: string,
+  techStack: string[],
+  bullets: Bullet[]
+): string {
+  const nameKey = normalizeProjectNameKey(name);
+  const stackKey = techStack
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean)
+    .sort()
+    .join("|");
+  const bulletsKey = bullets
+    .map((b) => b.text.trim().toLowerCase())
+    .filter(Boolean)
+    .join("||");
+  return `${nameKey}::${stackKey}::${bulletsKey}`;
+}
+
+/**
+ * Builds a combined Project Bank candidate pool merging the user's Shared Project Bank
+ * with every project across ALL of their Master Resumes (without modifying or losing
+ * any existing Bank projects or Cases).
+ *
+ * If two resumes contain different versions of the same project (different bullets or
+ * tech stack), both versions are included in the pool with distinct IDs so the AI scan
+ * can choose the best-fitting version and combination within the free line budget.
+ */
+export function buildCombinedProjectBankFromResumes(
+  bank: ProjectBankStoreData,
+  resumes: MasterResume[]
+): ProjectBankStoreData {
+  const nextProjects = structuredClone(bank.projects);
+  const existingIds = new Set(nextProjects.map((p) => p.id));
+  const existingSignatures = new Set<string>();
+
+  for (const bp of nextProjects) {
+    for (const c of bp.cases) {
+      existingSignatures.add(projectContentSignature(bp.name, c.techStack, c.bullets));
+    }
+  }
+
+  for (let rIdx = 0; rIdx < resumes.length; rIdx++) {
+    const resume = resumes[rIdx];
+    const resumeTag = resume.name?.trim() || `Resume ${rIdx + 1}`;
+    for (let pIdx = 0; pIdx < (resume.projects || []).length; pIdx++) {
+      const proj = resume.projects[pIdx];
+      if (!proj || !proj.name?.trim()) continue;
+      const sig = projectContentSignature(proj.name, proj.techStack || [], proj.bullets || []);
+      if (existingSignatures.has(sig)) continue;
+
+      const converted = convertResumeProjectToBankProject(proj);
+      let candidateId = converted.id;
+      if (existingIds.has(candidateId)) {
+        const suffix = (resume.id || `r${rIdx}`).replace(/[^a-zA-Z0-9_-]/g, "");
+        candidateId = `${converted.id}__${suffix}_${pIdx}`;
+      }
+      const sameNameExists = nextProjects.some(
+        (existing) =>
+          normalizeProjectNameKey(existing.name) === normalizeProjectNameKey(converted.name)
+      );
+      const decoratedMeta =
+        sameNameExists && resumeTag
+          ? converted.meta
+            ? `${converted.meta} · ${resumeTag}`
+            : resumeTag
+          : converted.meta;
+
+      nextProjects.push({
+        ...converted,
+        id: candidateId,
+        meta: decoratedMeta,
+      });
+      existingIds.add(candidateId);
+      existingSignatures.add(sig);
+    }
+  }
+
+  return {
+    ...bank,
+    projects: nextProjects,
+  };
+}
+
 export function getCaseForBankProject(
   project: BankProject,
   caseId?: string | null
