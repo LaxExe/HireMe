@@ -9,6 +9,8 @@ interface CalibrationContextValue {
   setOneLineMax: (n: number) => void;
   setTwoLineMax: (n: number) => void;
   setMalleableLines: (n: number) => void;
+  setFreeProjectBulletLines: (n: number | undefined) => void;
+  setMaxProjects: (n: number | undefined) => void;
   resetToDefault: () => void;
   isCalibrated: boolean;
 }
@@ -88,6 +90,30 @@ export function CalibrationProvider({
     update({ ...calibration, malleableLines: valid });
   };
 
+  const setFreeProjectBulletLines = (n: number | undefined) => {
+    if (n === undefined) {
+      const next = { ...calibration };
+      delete next.freeProjectBulletLines;
+      update(next);
+      return;
+    }
+    if (!Number.isFinite(n) || n < 0) return;
+    const valid = Math.max(0, Math.min(60, Math.round(n)));
+    update({ ...calibration, freeProjectBulletLines: valid });
+  };
+
+  const setMaxProjects = (n: number | undefined) => {
+    if (n === undefined) {
+      const next = { ...calibration };
+      delete next.maxProjects;
+      update(next);
+      return;
+    }
+    if (!Number.isFinite(n) || n < 1) return;
+    const valid = Math.max(1, Math.min(10, Math.round(n)));
+    update({ ...calibration, maxProjects: valid });
+  };
+
   const resetToDefault = () => {
     update(DEFAULT_CALIBRATION);
     setIsCalibrated(false);
@@ -106,6 +132,8 @@ export function CalibrationProvider({
         setOneLineMax,
         setTwoLineMax,
         setMalleableLines,
+        setFreeProjectBulletLines,
+        setMaxProjects,
         resetToDefault,
         isCalibrated,
       }}
@@ -124,6 +152,8 @@ export function useCalibration() {
       setOneLineMax: () => {},
       setTwoLineMax: () => {},
       setMalleableLines: () => {},
+      setFreeProjectBulletLines: () => {},
+      setMaxProjects: () => {},
       resetToDefault: () => {},
       isCalibrated: false,
     };

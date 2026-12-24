@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { ExternalLink, GripVertical, Pencil, Plus, Trash2 } from "lucide-react";
+import { ExternalLink, GripVertical, Lock, Pencil, Plus, Trash2 } from "lucide-react";
 import type { Project } from "@/lib/resume/types";
 import { splitItems, uid } from "@/lib/resume/utils";
 import BulletList from "./BulletList";
@@ -139,6 +139,25 @@ function ProjectCard({
             {project.meta && (
               <span className="text-[11px] font-mono text-neutral-500 mr-1">{project.meta}</span>
             )}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={project.selectable !== false}
+              onClick={() =>
+                onChange({
+                  ...project,
+                  selectable: project.selectable === false ? true : false,
+                })
+              }
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10px] font-medium border active:scale-95 transition-all cursor-pointer mr-1 ${
+                project.selectable !== false
+                  ? "bg-white text-neutral-600 border-[#ebebeb] hover:border-neutral-400 hover:text-neutral-900"
+                  : "bg-amber-50 text-amber-800 border-amber-200"
+              }`}
+            >
+              {project.selectable === false && <Lock className="w-2.5 h-2.5" />}
+              <span>{project.selectable !== false ? "Selectable" : "Pinned"}</span>
+            </button>
             <button
               type="button"
               onClick={() => setEditing(true)}

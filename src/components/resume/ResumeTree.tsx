@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { GripVertical } from "lucide-react";
 import {
   getOrderedResumeSections,
@@ -8,23 +8,31 @@ import {
   type MasterResume,
   type OrderableResumeSectionKey,
 } from "@/lib/resume/types";
+import { measureResumeTreeLines } from "@/lib/resume/layoutMeasure";
 import { SECTION_DRAG_MIME } from "./DraggableSectionWrapper";
 
 function jump(id: string) {
   document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+function formatLines(n: number | undefined): string | undefined {
+  if (n === undefined) return undefined;
+  const clean = Number.isInteger(n) ? String(n) : String(Number(n.toFixed(1)));
+  return `${clean}L`;
+}
+
 function Node({
   label,
-  count,
+  lines,
   target,
   strong,
 }: {
   label: string;
-  count?: number;
+  lines?: number;
   target: string;
   strong?: boolean;
 }) {
+  const badge = formatLines(lines);
   return (
     <button
       type="button"
@@ -34,8 +42,10 @@ function Node({
       }`}
     >
       <span className="truncate">{label}</span>
-      {count !== undefined && (
-        <span className="font-mono text-[10px] text-neutral-400 flex-shrink-0">{count}</span>
+      {badge !== undefined && (
+        <span className="font-mono text-[10px] text-neutral-400 flex-shrink-0 tabular-nums">
+          {badge}
+        </span>
       )}
     </button>
   );
@@ -55,8 +65,8 @@ export default function ResumeTree({
     toKey: OrderableResumeSectionKey
   ) => void;
 }) {
-  const skillTotal = resume.skills.reduce((n, c) => n + c.skills.length, 0);
   const orderedSections = getOrderedResumeSections(resume);
+  const lineBreakdown = useMemo(() => measureResumeTreeLines(resume), [resume]);
   const [draggedKey, setDraggedKey] = useState<OrderableResumeSectionKey | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<OrderableResumeSectionKey | null>(null);
 
@@ -68,20 +78,37 @@ export default function ResumeTree({
 
     if (key === "education") {
       heading = (
-        <Node label="education" count={resume.education.length} target="sec-education" strong />
+        <Node
+          label="education"
+          lines={lineBreakdown.sections.education}
+          target="sec-education"
+          strong
+        />
       );
     } else if (key === "skills") {
-      heading = <Node label="skills" count={skillTotal} target="sec-skills" strong />;
+      heading = (
+        <Node label="skills" lines={lineBreakdown.sections.skills} target="sec-skills" strong />
+      );
       children = (
         <Branch>
           {resume.skills.map((c) => (
-            <Node key={c.id} label={c.name} count={c.skills.length} target={`cat-${c.id}`} />
+            <Node
+              key={c.id}
+              label={c.name}
+              lines={lineBreakdown.skillCategories[c.id]}
+              target={`cat-${c.id}`}
+            />
           ))}
         </Branch>
       );
     } else if (key === "experience") {
       heading = (
-        <Node label="experience" count={resume.experience.length} target="sec-experience" strong />
+        <Node
+          label="experience"
+          lines={lineBreakdown.sections.experience}
+          target="sec-experience"
+          strong
+        />
       );
       children = (
         <Branch>
@@ -89,7 +116,7 @@ export default function ResumeTree({
             <Node
               key={j.id}
               label={j.company || j.title}
-              count={j.bullets.length}
+              lines={lineBreakdown.experienceJobs[j.id]}
               target={`job-${j.id}`}
             />
           ))}
@@ -97,28 +124,38 @@ export default function ResumeTree({
       );
     } else if (key === "projects") {
       heading = (
-        <Node label="projects" count={resume.projects.length} target="sec-projects" strong />
-      );
-      children = (
-        <Branch>
-          {resume.projects.map((p) => (
-            <Node key={p.id} label={p.name} count={p.bullets.length} target={`proj-${p.id}`} />
-          ))}
-        </Branch>
-      );
-    } else if (key === "awards") {
-      heading = (
         <Node
-          label="awards"
-          count={(resume.awards ?? []).length}
-          target="sec-awards"
+          label="projects"
+          lines={lineBreakdown.sections.projects}
+          target="sec-projects"
           strong
         />
       );
       children = (
         <Branch>
+          {resume.projects.map((p) => (
+            <Node
+              key={p.id}
+              label={p.name}
+              lines={lineBreakdown.projects[p.id]}
+              target={`proj-${p.id}`}
+            />
+          ))}
+        </Branch>
+      );
+    } else if (key === "awards") {
+      heading = (
+        <Node label="awards" lines={lineBreakdown.sections.awards} target="sec-awards" strong />
+      );
+      children = (
+        <Branch>
           {(resume.awards ?? []).map((a) => (
-            <Node key={a.id} label={a.title} target={`award-${a.id}`} />
+            <Node
+              key={a.id}
+              label={a.title}
+              lines={lineBreakdown.awards[a.id]}
+              target={`award-${a.id}`}
+            />
           ))}
         </Branch>
       );
@@ -182,12 +219,22 @@ export default function ResumeTree({
 
   return (
     <nav className="space-y-1">
-      <p className="text-xs font-semibold tracking-tight text-neutral-900 lowercase pb-1">
-        master resume
-      </p>
+      <div className="flex items-center justify-between gap-2 pb-1">
+        <p className="text-xs font-semibold tracking-tight text-neutral-900 lowercase">
+          master resume
+        </p>
+        <span className="font-mono text-[10px] text-neutral-400 tabular-nums">
+          {formatLines(lineBreakdown.totalLines)} / {formatLines(lineBreakdown.pageCapacityLines)}
+        </span>
+      </div>
       <Branch>
         {hasResumeSection(resume, "contact") && (
-          <Node label="contact" target="sec-contact" strong />
+          <Node
+            label="contact"
+            lines={lineBreakdown.sections.contact}
+            target="sec-contact"
+            strong
+          />
         )}
         {orderedSections.map((key) => renderSectionNode(key))}
       </Branch>

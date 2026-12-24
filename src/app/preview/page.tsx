@@ -103,6 +103,7 @@ import {
   getOrderedResumeSections,
   hasResumeSection,
   reorderResumeSections,
+  setProjectSelectableForResume,
   type MasterResume,
   type OrderableResumeSectionKey,
   type Job,
@@ -3060,6 +3061,33 @@ export default function PreviewPage() {
                       projectBankEnabled: true,
                       selectedProjects: entries,
                       activeProjectPresetId: presetId,
+                    });
+                    invalidateSlotVisualization(activeItem.id);
+                  }}
+                  onToggleProjectSelectable={(projectId, selectable) => {
+                    const patch = setProjectSelectableForResume(
+                      activeItem.baseResume,
+                      projectId,
+                      selectable
+                    );
+                    const nextBaseResume: MasterResume = {
+                      ...activeItem.baseResume,
+                      ...patch,
+                      updatedAt: new Date().toISOString(),
+                    };
+                    const nextRec = activeItem.jobDescription
+                      ? recommendProjectsForJd(
+                          activeItem.jobDescription,
+                          nextBaseResume,
+                          combinedProjectBank.projects
+                        )
+                      : activeItem.larpRun.projectRecommendation;
+                    updateActiveItem({
+                      baseResume: nextBaseResume,
+                      larpRun: {
+                        ...activeItem.larpRun,
+                        projectRecommendation: nextRec,
+                      },
                     });
                     invalidateSlotVisualization(activeItem.id);
                   }}

@@ -26,7 +26,13 @@ import {
   normalizeProjectNameKey,
   seedProjectBankFromResumes,
 } from "../../projectBankModel";
-import type { BankProject, MasterResume, ProjectBankStoreData } from "../../types";
+import {
+  isProjectSelectableForResume,
+  setProjectSelectableForResume,
+  type BankProject,
+  type MasterResume,
+  type ProjectBankStoreData,
+} from "../../types";
 
 const fixturesDir = path.join(process.cwd(), "src/lib/resume/larp/__fixtures__");
 const masterResume = JSON.parse(
@@ -634,6 +640,157 @@ describe("Project Bank Mode, Multi-Case Store & Automatic Layout Measurement", (
       new Set(pickedNames).size,
       pickedNames.length,
       "Recommended combination must not contain duplicate versions of the same project"
+    );
+    assert.equal(rec.budget.exceedsOnePage, false);
+  });
+
+  it("keeps pinned (non-selectable) projects fixed and restricts AI Pick to selectable projects per resume", () => {
+    const bank = makeSampleBank();
+    const pinnedProject = materializeProjectFromBank(bank[1], bank[1].defaultCaseId); // bp-systems
+    const resumeA: MasterResume = {
+      ...structuredClone(masterResume),
+      id: "res-a",
+      projects: [{ ...pinnedProject, selectable: false }],
+      nonSelectableProjectIds: ["bp-systems", "bp-ml"], // bp-systems pinned on resume, bp-ml excluded from AI Pick
+    };
+    const resumeB: MasterResume = {
+      ...structuredClone(masterResume),
+      id: "res-b",
+      projects: [],
+    };
+
+    // Per-resume independence + opt-out default
+    assert.equal(isProjectSelectableForResume(resumeA, "bp-systems"), false);
+    assert.equal(isProjectSelectableForResume(resumeA, "bp-ml"), false);
+    assert.equal(isProjectSelectableForResume(resumeA, "bp-fullstack"), true);
+    assert.equal(isProjectSelectableForResume(resumeB, "bp-systems"), true);
+    assert.equal(isProjectSelectableForResume(resumeB, "bp-ml"), true);
+
+    const jd = `
+      Full-Stack & ML Engineer
+      Required: TypeScript, React, Next.js, PyTorch, TensorFlow, PostgreSQL, Docker.
+    `;
+    const recA = recommendProjectsForJd(jd, resumeA, bank, { reservedMalleableLines: 0 });
+    const recIdsA = recA.recommendedEntries.map((e) => e.projectId);
+
+    // Pinned project stays on resumeA, excluded bp-ml is NEVER chosen, selectable bp-fullstack can be chosen
+    assert.ok(recIdsA.includes("bp-systems"), "Pinned project must remain in recommendedEntries");
+    assert.equal(recIdsA.includes("bp-ml"), false, "Non-selectable off-resume project must not be picked");
+    assert.equal(
+      recA.rankedProjects.some((r) => r.projectId === "bp-ml" || r.projectId === "bp-systems"),
+      false,
+      "Only selectable projects should be ranked for AI Pick"
+    );
+
+    // Toggling selectable back to true restores eligibility cleanly
+    const patch = setProjectSelectableForResume(resumeA, "bp-ml", true);
+    const updatedA: MasterResume = { ...resumeA, ...patch };
+    assert.equal(isProjectSelectableForResume(updatedA, "bp-ml"), true);
+    assert.equal(isProjectSelectableForResume(updatedA, "bp-systems"), false);
+
+    // AI Pick orders ALL selected projects (putting stronger JD-matched selectable project ahead of a lower-matching pinned project)
+    assert.equal(
+      recIdsA[0],
+      "bp-fullstack",
+      "Stronger JD-matched selectable project should be ordered ahead of lower-matching pinned project"
+    );
+  });
+
+  it("respects LLM recommendedOrder across both selectable and pinned projects", async () => {
+    const bank = makeSampleBank();
+    const pinnedProject = materializeProjectFromBank(bank[1], bank[1].defaultCaseId); // bp-systems
+    const resumeWithPinned: MasterResume = {
+      ...structuredClone(masterResume),
+      projects: [{ ...pinnedProject, selectable: false }],
+      nonSelectableProjectIds: ["bp-systems"],
+    };
+
+    const mockCompleter = async () =>
+      JSON.stringify({
+        rankings: [
+          { projectId: "bp-fullstack", score: 92, rationale: "Strong TypeScript & React fit." },
+          { projectId: "bp-systems", score: 85, rationale: "Pinned C++ systems project." },
+          { projectId: "bp-ml", score: 40, rationale: "Lower overlap." },
+        ],
+        recommendedOrder: ["bp-fullstack", "bp-systems", "bp-ml"],
+      });
+
+    const res = await recommendProjectsForJdAsync(
+      "Full-Stack Engineer: TypeScript, React, Next.js, PostgreSQL, Docker.",
+      resumeWithPinned,
+      bank,
+      { completer: mockCompleter, reservedMalleableLines: 0 }
+    );
+    const ids = res.recommendedEntries.map((e) => e.projectId);
+    assert.ok(ids.includes("bp-systems"));
+    assert.ok(ids.includes("bp-fullstack"));
+    assert.equal(ids.indexOf("bp-fullstack"), 0);
+    assert.ok(ids.indexOf("bp-fullstack") < ids.indexOf("bp-systems"));
+  });
+
+  it("orders pinned (non-selectable) projects even when zero selectable projects exist", async () => {
+    const bank = makeSampleBank();
+    const pinnedSys = materializeProjectFromBank(bank[1], bank[1].defaultCaseId); // bp-systems
+    const pinnedFs = materializeProjectFromBank(bank[0], bank[0].defaultCaseId); // bp-fullstack
+    const allPinnedResume: MasterResume = {
+      ...structuredClone(masterResume),
+      projects: [
+        { ...pinnedSys, selectable: false },
+        { ...pinnedFs, selectable: false },
+      ],
+      nonSelectableProjectIds: ["bp-systems", "bp-fullstack", "bp-ml"],
+    };
+
+    const mockCompleter = async () =>
+      JSON.stringify({
+        rankings: [
+          { projectId: "bp-fullstack", score: 95, rationale: "Best match for TypeScript/React." },
+          { projectId: "bp-systems", score: 60, rationale: "Secondary C++ systems match." },
+        ],
+        recommendedOrder: ["bp-fullstack", "bp-systems"],
+      });
+
+    const res = await recommendProjectsForJdAsync(
+      "Full-Stack Engineer: TypeScript, React, Next.js, PostgreSQL.",
+      allPinnedResume,
+      bank,
+      { completer: mockCompleter, reservedMalleableLines: 0 }
+    );
+    assert.equal(res.source, "llm");
+    assert.deepEqual(
+      res.recommendedEntries.map((e) => e.projectId),
+      ["bp-fullstack", "bp-systems"]
+    );
+  });
+
+  it("uses manual freeProjectBulletLines and maxProjects overrides instead of automatic estimation", () => {
+    const bank = makeSampleBank();
+    const manualResume: MasterResume = {
+      ...structuredClone(masterResume),
+      projects: [],
+      calibration: {
+        oneLineMax: 108,
+        twoLineMax: 216,
+        malleableLines: 0,
+        freeProjectBulletLines: 6,
+        maxProjects: 2,
+      },
+    };
+
+    const budget = measureProjectSpaceBudget(manualResume, { selectedProjects: [] });
+    assert.equal(budget.isManualBudget, true);
+    assert.equal(budget.freeLinesWithoutMalleable, 6);
+    assert.equal(budget.freeLinesWithMalleable, 6);
+
+    const jd = `
+      Full-Stack & Systems Engineer
+      Required: TypeScript, React, Next.js, PostgreSQL, C++, ROS 2, Linux, Docker, PyTorch.
+    `;
+    const rec = recommendProjectsForJd(jd, manualResume, bank, { reservedMalleableLines: 0 });
+    assert.ok(rec.recommendedEntries.length <= 2, "Must respect calibration.maxProjects = 2");
+    assert.ok(
+      rec.budget.recommendedUsedLines <= 6,
+      `Must fit strictly within 6 manual bullet lines (got ${rec.budget.recommendedUsedLines})`
     );
     assert.equal(rec.budget.exceedsOnePage, false);
   });

@@ -15,6 +15,8 @@ import {
 import {
   DEFAULT_CALIBRATION,
   DEFAULT_RESUME_FORMAT,
+  getPinnedProjectsForResume,
+  isProjectSelectableForResume,
   type BankProject,
   type MasterResume,
   type ProjectBankStoreData,
@@ -65,6 +67,10 @@ export interface PackProjectsOptions {
   signalsByCaseKey?: Map<string, CaseSignals>;
   /** JD weight by keyword label. Unlisted keywords count as 1. */
   keywordWeights?: Map<string, number>;
+  /** Normalized names of pinned projects already on the resume so AI Pick never duplicates them. */
+  pinnedNameKeys?: Set<string>;
+  /** When set, pack strictly by total wrapped bullet lines rather than estimated PDF points. */
+  bulletLinesBudget?: number;
 }
 
 /**
@@ -359,6 +365,7 @@ interface PackVariant {
   caseId: string;
   excludedOptionalBulletIds: string[];
   heightPt: number;
+  bulletLines: number;
   value: number;
   coveredKeywords: Set<string>;
 }
@@ -384,7 +391,15 @@ export function packProjectsIntoBudget(
   freePointsBudget: number,
   options?: PackProjectsOptions
 ): ProjectSelectionEntry[] {
-  if (rankedProjects.length === 0 || freePointsBudget <= 8) {
+  const useBulletLineBudget =
+    typeof options?.bulletLinesBudget === "number" && Number.isFinite(options.bulletLinesBudget);
+  const bulletLineCap = useBulletLineBudget ? Math.max(0, options!.bulletLinesBudget!) : 0;
+
+  if (
+    rankedProjects.length === 0 ||
+    (useBulletLineBudget ? bulletLineCap <= 0 : freePointsBudget <= 8) ||
+    (options?.maxProjects !== undefined && options.maxProjects <= 0)
+  ) {
     return [];
   }
 
@@ -457,6 +472,7 @@ export function packProjectsIntoBudget(
           caseId: caseObj.id,
           excludedOptionalBulletIds: excluded,
           heightPt: fp.totalHeightPt,
+          bulletLines: fp.bulletLines,
           value: Number((baseValue + keptOptionalBonus + keptOptionalCount * 0.5).toFixed(2)),
           // Only credit keywords a reader still sees once the excluded bullets are gone
           coveredKeywords: new Set(
@@ -473,8 +489,13 @@ export function packProjectsIntoBudget(
       }
     }
 
-    // Drop variants that another variant beats on height and value without losing coverage
-    projectVariants.sort((a, b) => a.heightPt - b.heightPt || b.value - a.value);
+    // Drop variants that another variant beats on cost and value without losing coverage
+    projectVariants.sort((a, b) => {
+      const costDiff = useBulletLineBudget
+        ? a.bulletLines - b.bulletLines
+        : a.heightPt - b.heightPt;
+      return costDiff || b.value - a.value;
+    });
     const pareto: PackVariant[] = [];
     for (const v of projectVariants) {
       const dominated = pareto.some(
@@ -490,7 +511,10 @@ export function packProjectsIntoBudget(
 
   let bestScore = -1;
   let bestPicked: PackVariant[] = [];
-  const budgetCap = freePointsBudget + 0.5;
+  const budgetCap = useBulletLineBudget ? bulletLineCap : freePointsBudget + 0.5;
+  const utilizationDenom = useBulletLineBudget
+    ? Math.max(1, bulletLineCap)
+    : Math.max(1, freePointsBudget);
 
   const coverageValue = (kw: string): number =>
     (options?.keywordWeights?.get(kw) ?? 1) * COVERAGE_POINTS;
@@ -530,7 +554,7 @@ export function packProjectsIntoBudget(
   ) => {
     if (picked.length > 0) {
       // Slight preference for using the available page space well
-      const utilization = Math.min(1, usedPt / Math.max(1, freePointsBudget));
+      const utilization = Math.min(1, usedPt / utilizationDenom);
       const totalScore = content + utilization * MAX_UTILIZATION_POINTS;
       if (totalScore > bestScore) {
         bestScore = totalScore;
@@ -550,9 +574,9 @@ export function packProjectsIntoBudget(
     // Branch 1: pick one variant of project `idx` (skip if another version of the same project is already picked)
     const slotNameKey = nameKeyPerSlot[idx];
     if (!slotNameKey || !usedNameKeys.has(slotNameKey)) {
-      const gapNeeded = picked.length > 0 ? entryGapPt : 0;
+      const gapNeeded = !useBulletLineBudget && picked.length > 0 ? entryGapPt : 0;
       for (const v of variantsPerProject[idx]) {
-        const nextPt = usedPt + gapNeeded + v.heightPt;
+        const nextPt = usedPt + gapNeeded + (useBulletLineBudget ? v.bulletLines : v.heightPt);
         if (nextPt > budgetCap) continue;
         const nextCovered = new Set(covered);
         let nextContent = content + v.value;
@@ -573,7 +597,7 @@ export function packProjectsIntoBudget(
     dfs(idx + 1, picked, usedPt, content, covered, usedNameKeys);
   };
 
-  dfs(0, [], 0, 0, new Set(), new Set());
+  dfs(0, [], 0, 0, new Set(), new Set(options?.pinnedNameKeys ?? []));
 
   // Order final selection by highest JD relevance score descending
   const rankIndexById = new Map(rankedProjects.map((r, i) => [r.projectId, i]));
@@ -601,13 +625,79 @@ export function recommendProjectsForJd(
   return scoreAndPackProjects(jobDescription, baseResume, projectBank, options).run;
 }
 
+function buildPinnedEntriesFromBank(
+  pinnedProjects: MasterResume["projects"],
+  projectBank: BankProject[]
+): ProjectSelectionEntry[] {
+  const entries: ProjectSelectionEntry[] = [];
+  const seen = new Set<string>();
+  for (const proj of pinnedProjects) {
+    const bp =
+      projectBank.find((b) => b.id === proj.bankProjectId || b.id === proj.id) ||
+      projectBank.find(
+        (b) => normalizeProjectNameKey(b.name) === normalizeProjectNameKey(proj.name)
+      );
+    if (!bp || seen.has(bp.id)) continue;
+    seen.add(bp.id);
+    const chosenCase =
+      (proj.bankCaseId ? bp.cases.find((c) => c.id === proj.bankCaseId) : undefined) ??
+      bp.cases.find((c) => c.id === bp.defaultCaseId) ??
+      bp.cases[0];
+    if (!chosenCase) continue;
+    const activeTexts = new Set(proj.bullets.map((b) => b.text.trim()));
+    const excludedOptionalBulletIds = chosenCase.bullets
+      .filter((b) => b.optional && !activeTexts.has(b.text.trim()))
+      .map((b) => b.id);
+    entries.push({
+      projectId: bp.id,
+      caseId: chosenCase.id,
+      excludedOptionalBulletIds,
+    });
+  }
+  return entries;
+}
+
+function orderRecommendedEntries(
+  entries: ProjectSelectionEntry[],
+  scoreById: Map<string, number>,
+  preferredOrder?: string[]
+): ProjectSelectionEntry[] {
+  const orderIndex = new Map<string, number>();
+  if (Array.isArray(preferredOrder)) {
+    preferredOrder.forEach((id, idx) => {
+      if (typeof id === "string" && !orderIndex.has(id)) {
+        orderIndex.set(id, idx);
+      }
+    });
+  }
+  const originalIdx = new Map(entries.map((e, i) => [e.projectId, i]));
+  return [...entries].sort((a, b) => {
+    const posA = orderIndex.get(a.projectId);
+    const posB = orderIndex.get(b.projectId);
+    if (posA !== undefined && posB !== undefined && posA !== posB) return posA - posB;
+    if (posA !== undefined && posB === undefined) return -1;
+    if (posA === undefined && posB !== undefined) return 1;
+    const scoreA = scoreById.get(a.projectId) ?? 0;
+    const scoreB = scoreById.get(b.projectId) ?? 0;
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    return (originalIdx.get(a.projectId) ?? 99) - (originalIdx.get(b.projectId) ?? 99);
+  });
+}
+
 /** Also returns the packing inputs so the LLM path trims bullets by the same relevance scores. */
 function scoreAndPackProjects(
   jobDescription: string,
   baseResume: MasterResume,
   projectBank: BankProject[],
   options: ProjectPickerOptions
-): { run: ProjectRecommendationRun; packOptions: PackProjectsOptions } {
+): {
+  run: ProjectRecommendationRun;
+  packOptions: PackProjectsOptions;
+  selectableBank: BankProject[];
+  pinnedEntries: ProjectSelectionEntry[];
+  pinnedProjects: MasterResume["projects"];
+  pinnedScoreById: Map<string, number>;
+} {
   const fmt = baseResume.format ?? DEFAULT_RESUME_FORMAT;
   const reservedMalleableLines = Math.max(
     0,
@@ -617,36 +707,78 @@ function scoreAndPackProjects(
       1
   );
 
+  const pinnedProjects = getPinnedProjectsForResume(baseResume);
+  const pinnedEntries = buildPinnedEntriesFromBank(pinnedProjects, projectBank);
+  const pinnedBankIds = new Set(pinnedEntries.map((e) => e.projectId));
+  const pinnedNameKeys = new Set(
+    pinnedProjects.map((p) => normalizeProjectNameKey(p.name)).filter(Boolean)
+  );
+
+  // Only selectable projects are eligible for AI Pick
+  const selectableBank = projectBank.filter(
+    (bp) =>
+      !pinnedBankIds.has(bp.id) &&
+      isProjectSelectableForResume(baseResume, bp.id)
+  );
+
   const emptyBudget = measureProjectSpaceBudget(baseResume, {
-    selectedProjects: [],
+    selectedProjects: pinnedProjects,
+    pinnedProjects,
     reservedMalleableLines,
     activeMalleableLines: reservedMalleableLines,
   });
 
-  if (projectBank.length === 0) {
+  const pinnedScoreById = new Map<string, number>();
+  const pinnedBankList = projectBank.filter((bp) => pinnedBankIds.has(bp.id));
+
+  if (selectableBank.length === 0) {
+    if (pinnedBankList.length > 1) {
+      const pinnedKeywords = buildJdKeywords(jobDescription, baseResume, pinnedBankList);
+      const pinnedDomains = inferDomainTags(jobDescription).filter(
+        (d): d is Context => d !== "general"
+      );
+      for (const bp of pinnedBankList) {
+        const best = bp.cases
+          .map((c) => scoreCaseAgainstJd(bp, c, pinnedKeywords, pinnedDomains, fmt))
+          .sort((a, b) => b.rawScore - a.rawScore)[0];
+        if (best) pinnedScoreById.set(bp.id, best.evalObj.score);
+      }
+    }
+    const orderedPinned = orderRecommendedEntries(pinnedEntries, pinnedScoreById);
     return {
       run: {
         rankedProjects: [],
-        recommendedEntries: [],
+        recommendedEntries: orderedPinned,
         budget: {
           malleableLinesReserved: reservedMalleableLines,
           freeLinesWithMalleable: emptyBudget.freeLinesWithMalleable,
           freeLinesWithoutMalleable: emptyBudget.freeLinesWithoutMalleable,
-          recommendedUsedLines: 0,
+          recommendedUsedLines: emptyBudget.projectsUsedLines,
           exceedsOnePage: emptyBudget.exceedsOnePage,
         },
         source: "deterministic",
       },
       packOptions: {},
+      selectableBank,
+      pinnedEntries: orderedPinned,
+      pinnedProjects,
+      pinnedScoreById,
     };
   }
 
-  const jdKeywords = buildJdKeywords(jobDescription, baseResume, projectBank);
+  const jdKeywords = buildJdKeywords(jobDescription, baseResume, [...selectableBank, ...pinnedBankList]);
   const jdDomains = inferDomainTags(jobDescription).filter((d): d is Context => d !== "general");
+
+  for (const bp of pinnedBankList) {
+    const best = bp.cases
+      .map((c) => scoreCaseAgainstJd(bp, c, jdKeywords, jdDomains, fmt))
+      .sort((a, b) => b.rawScore - a.rawScore)[0];
+    if (best) pinnedScoreById.set(bp.id, best.evalObj.score);
+  }
 
   const signalsByCaseKey = new Map<string, CaseSignals>();
   const rawScoreByProjectId = new Map<string, number>();
-  const rankedProjects: RankedBankProject[] = projectBank.map((project) => {
+  const rankedProjects: RankedBankProject[] = selectableBank.map((project) => {
     const caseResults = project.cases.map((c) => {
       const res = scoreCaseAgainstJd(project, c, jdKeywords, jdDomains, fmt);
       signalsByCaseKey.set(`${project.id}:${c.id}`, res.signals);
@@ -692,17 +824,33 @@ function scoreAndPackProjects(
       (rawScoreByProjectId.get(a.projectId) ?? a.score)
   );
 
+  const configuredMaxProjects =
+    options.maxProjectsToPack ?? baseResume.calibration?.maxProjects ?? 4;
+  const remainingProjectSlots = Math.max(0, configuredMaxProjects - pinnedEntries.length);
+
   const packOptions: PackProjectsOptions = {
-    maxProjects: options.maxProjectsToPack ?? 4,
+    maxProjects: remainingProjectSlots,
     signalsByCaseKey,
     keywordWeights: new Map(jdKeywords.map((kw) => [kw.label, kw.weight])),
+    pinnedNameKeys,
+    ...(emptyBudget.isManualBudget
+      ? { bulletLinesBudget: emptyBudget.freeLinesWithMalleable }
+      : {}),
   };
-  const recommendedEntries = packProjectsIntoBudget(
+  const pickedSelectableEntries = packProjectsIntoBudget(
     rankedProjects,
-    projectBank,
+    selectableBank,
     baseResume,
     emptyBudget.freePointsWithMalleable,
     packOptions
+  );
+  const combinedScoreById = new Map<string, number>(pinnedScoreById);
+  for (const r of rankedProjects) {
+    combinedScoreById.set(r.projectId, rawScoreByProjectId.get(r.projectId) ?? r.score);
+  }
+  const recommendedEntries = orderRecommendedEntries(
+    [...pinnedEntries, ...pickedSelectableEntries],
+    combinedScoreById
   );
 
   const bankWrapper: ProjectBankStoreData = {
@@ -713,6 +861,7 @@ function scoreAndPackProjects(
   const materialized = materializeProjectSelection(bankWrapper, recommendedEntries);
   const packedBudget = measureProjectSpaceBudget(baseResume, {
     selectedProjects: materialized,
+    pinnedProjects,
     reservedMalleableLines,
     activeMalleableLines: reservedMalleableLines,
   });
@@ -731,6 +880,10 @@ function scoreAndPackProjects(
       source: "deterministic",
     },
     packOptions,
+    selectableBank,
+    pinnedEntries,
+    pinnedProjects,
+    pinnedScoreById,
   };
 }
 
@@ -758,7 +911,10 @@ interface LlmProjectRankingItem {
   rationale?: string;
 }
 
-function parseLlmProjectRankings(raw: string): LlmProjectRankingItem[] {
+function parseLlmProjectResponse(raw: string): {
+  rankings: LlmProjectRankingItem[];
+  recommendedOrder?: string[];
+} {
   try {
     const cleaned = raw.replace(/```json|```/g, "").trim();
     const start = cleaned.indexOf("{");
@@ -766,13 +922,18 @@ function parseLlmProjectRankings(raw: string): LlmProjectRankingItem[] {
     const slice = start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned;
     const parsed = JSON.parse(slice);
     const list = parsed?.rankings;
-    if (!Array.isArray(list)) return [];
-    return list.filter(
-      (item): item is LlmProjectRankingItem =>
-        Boolean(item && typeof item === "object" && typeof item.projectId === "string")
-    );
+    const rankings = Array.isArray(list)
+      ? list.filter(
+          (item): item is LlmProjectRankingItem =>
+            Boolean(item && typeof item === "object" && typeof item.projectId === "string")
+        )
+      : [];
+    const recommendedOrder = Array.isArray(parsed?.recommendedOrder)
+      ? parsed.recommendedOrder.filter((x: unknown): x is string => typeof x === "string")
+      : undefined;
+    return { rankings, recommendedOrder };
   } catch {
-    return [];
+    return { rankings: [] };
   }
 }
 
@@ -791,26 +952,33 @@ export async function recommendProjectsForJdAsync(
   projectBank: BankProject[],
   options: ProjectPickerOptions & { completer?: Completer; timeoutMs?: number } = {}
 ): Promise<ProjectRecommendationRun> {
-  const { run: deterministic, packOptions } = scoreAndPackProjects(
-    jobDescription,
-    baseResume,
-    projectBank,
-    options
-  );
+  const {
+    run: deterministic,
+    packOptions,
+    selectableBank,
+    pinnedEntries,
+    pinnedProjects,
+    pinnedScoreById,
+  } = scoreAndPackProjects(jobDescription, baseResume, projectBank, options);
 
-  if (!options.completer || projectBank.length === 0 || !jobDescription.trim()) {
+  if (
+    !options.completer ||
+    (selectableBank.length === 0 && pinnedEntries.length <= 1) ||
+    !jobDescription.trim()
+  ) {
     return deterministic;
   }
 
   const fmt = baseResume.format ?? DEFAULT_RESUME_FORMAT;
   const reservedMalleableLines = deterministic.budget.malleableLinesReserved;
   const emptyBudget = measureProjectSpaceBudget(baseResume, {
-    selectedProjects: [],
+    selectedProjects: pinnedProjects,
+    pinnedProjects,
     reservedMalleableLines,
     activeMalleableLines: reservedMalleableLines,
   });
 
-  // Build compact, token-efficient user prompt listing every Bank project & Case
+  // Build compact, token-efficient user prompt listing every selectable project + any pinned projects for ordering
   const jdSnippet = condenseJobDescription(jobDescription, 3200);
   const expSummary = baseResume.experience
     .slice(0, 4)
@@ -819,28 +987,36 @@ export async function recommendProjectsForJdAsync(
 
   // Strongest first, so an oversized bank loses its weakest projects rather than its newest
   const rankById = new Map(deterministic.rankedProjects.map((r, i) => [r.projectId, i]));
-  const projectBlocks = [...projectBank]
-    .sort((a, b) => (rankById.get(a.id) ?? 0) - (rankById.get(b.id) ?? 0))
-    .map((p) => {
-      if (p.cases.length === 1) {
-        const c = p.cases[0];
+  const pinnedBankIds = new Set(pinnedEntries.map((e) => e.projectId));
+  const pinnedBankProjects = projectBank.filter((p) => pinnedBankIds.has(p.id));
+  const formatProjectBlock = (p: BankProject, isPinned: boolean) => {
+    const pinnedTag = isPinned ? " [PINNED]" : "";
+    if (p.cases.length === 1) {
+      const c = p.cases[0];
+      const fp = measureProjectCaseFootprint(c.bullets, fmt, { isFirstProject: true });
+      const bulletSummary = c.bullets
+        .map((b) => `  ${b.optional ? "[O]" : "[M]"} ${plainText(b.text)}`)
+        .join("\n");
+      return `Project id="${p.id}" name="${p.name}"${pinnedTag} (${p.meta || "Project"}, ${fp.lineEquivalents}L full, ${fp.mandatoryLineEquivalents}L mandatory-only) | Tech: ${c.techStack.join(", ") || "n/a"}\n${bulletSummary}`;
+    }
+    const caseLines = p.cases
+      .map((c) => {
         const fp = measureProjectCaseFootprint(c.bullets, fmt, { isFirstProject: true });
         const bulletSummary = c.bullets
-          .map((b) => `  ${b.optional ? "[O]" : "[M]"} ${plainText(b.text)}`)
+          .map((b) => `    ${b.optional ? "[O]" : "[M]"} ${plainText(b.text)}`)
           .join("\n");
-        return `Project id="${p.id}" name="${p.name}" (${p.meta || "Project"}, ${fp.lineEquivalents}L full, ${fp.mandatoryLineEquivalents}L mandatory-only) | Tech: ${c.techStack.join(", ") || "n/a"}\n${bulletSummary}`;
-      }
-      const caseLines = p.cases
-        .map((c) => {
-          const fp = measureProjectCaseFootprint(c.bullets, fmt, { isFirstProject: true });
-          const bulletSummary = c.bullets
-            .map((b) => `    ${b.optional ? "[O]" : "[M]"} ${plainText(b.text)}`)
-            .join("\n");
-          return `  Case id="${c.id}" name="${c.name}" (${fp.lineEquivalents}L full, ${fp.mandatoryLineEquivalents}L mandatory-only) | Tech: ${c.techStack.join(", ") || "n/a"}\n${bulletSummary}`;
-        })
-        .join("\n");
-      return `Project id="${p.id}" name="${p.name}" (${p.meta || "Project"}):\n${caseLines}`;
-    });
+        return `  Case id="${c.id}" name="${c.name}" (${fp.lineEquivalents}L full, ${fp.mandatoryLineEquivalents}L mandatory-only) | Tech: ${c.techStack.join(", ") || "n/a"}\n${bulletSummary}`;
+      })
+      .join("\n");
+    return `Project id="${p.id}" name="${p.name}"${pinnedTag} (${p.meta || "Project"}):\n${caseLines}`;
+  };
+
+  const projectBlocks = [
+    ...pinnedBankProjects.map((p) => formatProjectBlock(p, true)),
+    ...[...selectableBank]
+      .sort((a, b) => (rankById.get(a.id) ?? 0) - (rankById.get(b.id) ?? 0))
+      .map((p) => formatProjectBlock(p, false)),
+  ];
 
   const promptHeader = `Available space for Projects section on Page 1: ${
     reservedMalleableLines > 0
@@ -877,8 +1053,9 @@ Candidate Projects (evaluate EVERY project to pick the best combination that fit
       if (timer) clearTimeout(timer);
     });
 
-    const llmRankings = parseLlmProjectRankings(raw);
-    if (llmRankings.length === 0) {
+    const { rankings: llmRankings, recommendedOrder: llmRecommendedOrder } =
+      parseLlmProjectResponse(raw);
+    if (llmRankings.length === 0 && (!llmRecommendedOrder || llmRecommendedOrder.length === 0)) {
       return deterministic;
     }
 
@@ -922,12 +1099,32 @@ Candidate Projects (evaluate EVERY project to pick the best combination that fit
 
     blendedRanked.sort((a, b) => b.score - a.score);
 
-    const recommendedEntries = packProjectsIntoBudget(
+    const pickedSelectableEntries = packProjectsIntoBudget(
       blendedRanked,
-      projectBank,
+      selectableBank,
       baseResume,
       emptyBudget.freePointsWithMalleable,
       packOptions
+    );
+    const blendedScoreById = new Map<string, number>();
+    for (const [pid, detScore] of pinnedScoreById.entries()) {
+      const llm = llmByProjectId.get(pid);
+      const llmScore =
+        llm && typeof llm.score === "number" && Number.isFinite(llm.score)
+          ? Math.max(0, Math.min(100, Math.round(llm.score)))
+          : detScore;
+      blendedScoreById.set(
+        pid,
+        llm ? Math.max(10, Math.min(99, Math.round(llmScore * 0.72 + detScore * 0.28))) : detScore
+      );
+    }
+    for (const r of blendedRanked) {
+      blendedScoreById.set(r.projectId, r.score);
+    }
+    const recommendedEntries = orderRecommendedEntries(
+      [...pinnedEntries, ...pickedSelectableEntries],
+      blendedScoreById,
+      llmRecommendedOrder
     );
 
     const bankWrapper: ProjectBankStoreData = {
@@ -938,6 +1135,7 @@ Candidate Projects (evaluate EVERY project to pick the best combination that fit
     const materialized = materializeProjectSelection(bankWrapper, recommendedEntries);
     const packedBudget = measureProjectSpaceBudget(baseResume, {
       selectedProjects: materialized,
+      pinnedProjects,
       reservedMalleableLines,
       activeMalleableLines: reservedMalleableLines,
     });

@@ -441,6 +441,10 @@ export interface ProjectSpaceBudget {
   freeLinesWithoutMalleable: number;
   /** Vertical points used by currently selected projects (0 when no projects selected). */
   projectsEntriesUsedPt: number;
+  /** Vertical points permanently occupied by non-selectable (pinned) projects on this resume. */
+  pinnedProjectsUsedPt: number;
+  /** Line equivalents permanently occupied by non-selectable (pinned) projects on this resume. */
+  pinnedProjectsUsedLines: number;
   /** Total vertical points used by the Projects section (heading + entries). */
   projectsTotalUsedPt: number;
   /** Selected project entries height in line equivalents (excluding section heading). */
@@ -457,6 +461,8 @@ export interface ProjectSpaceBudget {
   remainingLinesCurrent: number;
   /** Spillover past page 1 in line equivalents (0 when fits on 1 page). */
   overflowLinesCurrent: number;
+  /** True when the user manually set `calibration.freeProjectBulletLines` instead of using automatic estimation. */
+  isManualBudget: boolean;
   /** Remaining free lines assuming planned malleable lines are included (negative means spillover). */
   deltaLinesWithMalleable: number;
   /** Remaining free lines assuming 0 malleable lines are included (negative means spillover). */
@@ -477,6 +483,7 @@ export function measureProjectSpaceBudget(
   baseResumeWithoutMalleable: MasterResume,
   options?: {
     selectedProjects?: Project[];
+    pinnedProjects?: Project[];
     reservedMalleableLines?: number;
     activeMalleableLines?: number;
   }
@@ -516,6 +523,16 @@ export function measureProjectSpaceBudget(
     projectsEntriesUsedPt += measureBulletsBlockHeightPt(proj.bullets, m);
   });
 
+  const pinnedList = options?.pinnedProjects ?? [];
+  let pinnedProjectsUsedPt = 0;
+  pinnedList.forEach((proj, idx) => {
+    if (idx > 0) pinnedProjectsUsedPt += m.fmt.entryStyle.entrySpacingPt;
+    pinnedProjectsUsedPt += m.projectHeaderRowPt;
+    pinnedProjectsUsedPt += measureBulletsBlockHeightPt(proj.bullets, m);
+  });
+  // If pinned projects exist, any additional selectable project placed after them incurs one inter-project gap
+  const pinnedGapReservePt = pinnedList.length > 0 ? m.fmt.entryStyle.entrySpacingPt : 0;
+
   const projectsHeadingPt = m.sectionHeadingPt;
   const projectsTotalUsedPt =
     projectsList.length > 0 ? projectsHeadingPt + projectsEntriesUsedPt : 0;
@@ -523,8 +540,73 @@ export function measureProjectSpaceBudget(
   const malleableReservePt = reservedMalleableLines * m.lineUnitPt;
   const activeMalleablePt = activeMalleableLines * m.lineUnitPt;
 
-  // Free space for project entries (after accounting for the PROJECTS section heading)
-  const rawFreeWithoutMalleable = m.availableHeightPt - nonProjectsUsedPt - projectsHeadingPt;
+  const manualFreeBulletLines = baseResumeWithoutMalleable.calibration?.freeProjectBulletLines;
+  const hasManualBudget =
+    typeof manualFreeBulletLines === "number" &&
+    Number.isFinite(manualFreeBulletLines) &&
+    manualFreeBulletLines >= 0;
+
+  if (hasManualBudget) {
+    const countProjectBulletLines = (list: Project[]) =>
+      list.reduce(
+        (sum, proj) =>
+          sum +
+          proj.bullets.reduce(
+            (bSum, b) => bSum + measureBulletWrappedLines(b.text, fmt),
+            0
+          ),
+        0
+      );
+
+    const selectedBulletLines = countProjectBulletLines(projectsList);
+    const pinnedBulletLines = countProjectBulletLines(pinnedList);
+    const freeWithoutMall = Math.max(0, manualFreeBulletLines - pinnedBulletLines);
+    const freeWithMall = Math.max(0, freeWithoutMall - reservedMalleableLines);
+    const usedTotalLines = selectedBulletLines + activeMalleableLines;
+    const overflowLines = Math.max(0, usedTotalLines - manualFreeBulletLines);
+    const exceeds = overflowLines > 0;
+    const remaining = exceeds ? 0 : Math.max(0, manualFreeBulletLines - usedTotalLines);
+
+    return {
+      lineUnitPt: Number(m.lineUnitPt.toFixed(2)),
+      availablePageHeightPt: Number(m.availableHeightPt.toFixed(2)),
+      nonProjectsUsedPt: Number(nonProjectsUsedPt.toFixed(2)),
+      projectsHeadingPt: Number(projectsHeadingPt.toFixed(2)),
+      malleableLinesReserved: reservedMalleableLines,
+      freePointsWithMalleable: Number((freeWithMall * m.lineUnitPt).toFixed(2)),
+      freeLinesWithMalleable: Number(freeWithMall.toFixed(1)),
+      freePointsWithoutMalleable: Number((freeWithoutMall * m.lineUnitPt).toFixed(2)),
+      freeLinesWithoutMalleable: Number(freeWithoutMall.toFixed(1)),
+      projectsEntriesUsedPt: Number(projectsEntriesUsedPt.toFixed(2)),
+      pinnedProjectsUsedPt: Number(pinnedProjectsUsedPt.toFixed(2)),
+      pinnedProjectsUsedLines: Number(pinnedBulletLines.toFixed(1)),
+      projectsTotalUsedPt: Number(projectsTotalUsedPt.toFixed(2)),
+      projectsUsedLines: Number(selectedBulletLines.toFixed(1)),
+      activeMalleableLines,
+      totalEstimatedHeightPt: Number(
+        (nonProjectsUsedPt + activeMalleablePt + projectsTotalUsedPt).toFixed(2)
+      ),
+      estimatedPageCount: exceeds ? 2 : 1,
+      exceedsOnePage: exceeds,
+      remainingLinesCurrent: Number(remaining.toFixed(1)),
+      overflowLinesCurrent: Number(overflowLines.toFixed(1)),
+      isManualBudget: true,
+      deltaLinesWithMalleable: Number(
+        (manualFreeBulletLines - (selectedBulletLines + reservedMalleableLines)).toFixed(1)
+      ),
+      deltaLinesWithoutMalleable: Number(
+        (manualFreeBulletLines - selectedBulletLines).toFixed(1)
+      ),
+    };
+  }
+
+  // Free space for selectable project entries (after accounting for the PROJECTS heading and any pinned projects)
+  const rawFreeWithoutMalleable =
+    m.availableHeightPt -
+    nonProjectsUsedPt -
+    projectsHeadingPt -
+    pinnedProjectsUsedPt -
+    pinnedGapReservePt;
   const rawFreeWithMalleable = rawFreeWithoutMalleable - malleableReservePt;
 
   const freePointsWithoutMalleable = Number(rawFreeWithoutMalleable.toFixed(2));
@@ -573,6 +655,8 @@ export function measureProjectSpaceBudget(
     freePointsWithoutMalleable,
     freeLinesWithoutMalleable,
     projectsEntriesUsedPt: Number(projectsEntriesUsedPt.toFixed(2)),
+    pinnedProjectsUsedPt: Number(pinnedProjectsUsedPt.toFixed(2)),
+    pinnedProjectsUsedLines: Number((pinnedProjectsUsedPt / m.lineUnitPt).toFixed(1)),
     projectsTotalUsedPt: Number(projectsTotalUsedPt.toFixed(2)),
     projectsUsedLines,
     activeMalleableLines,
@@ -581,8 +665,108 @@ export function measureProjectSpaceBudget(
     exceedsOnePage,
     remainingLinesCurrent,
     overflowLinesCurrent,
+    isManualBudget: false,
     deltaLinesWithMalleable,
     deltaLinesWithoutMalleable,
+  };
+}
+
+export interface ResumeTreeLineBreakdown {
+  totalLines: number;
+  pageCapacityLines: number;
+  sections: Record<ResumeSectionKey, number>;
+  skillCategories: Record<string, number>;
+  experienceJobs: Record<string, number>;
+  projects: Record<string, number>;
+  awards: Record<string, number>;
+}
+
+/**
+ * Computes total line equivalents for every section and individual item in a resume
+ * using the exact same layout metrics as `measureProjectSpaceBudget`.
+ */
+export function measureResumeTreeLines(resume: MasterResume): ResumeTreeLineBreakdown {
+  const fmt = resume.format ?? DEFAULT_RESUME_FORMAT;
+  const m = getResumeLayoutMetrics(fmt);
+  const toLines = (pt: number) => Number(Math.max(0, pt / m.lineUnitPt).toFixed(1));
+
+  const sections: Record<ResumeSectionKey, number> = {
+    contact: toLines(measureSectionHeightPt(resume, "contact", m)),
+    education: toLines(measureSectionHeightPt(resume, "education", m)),
+    skills: toLines(measureSectionHeightPt(resume, "skills", m)),
+    experience: toLines(measureSectionHeightPt(resume, "experience", m)),
+    projects: toLines(measureSectionHeightPt(resume, "projects", m)),
+    awards: toLines(measureSectionHeightPt(resume, "awards", m)),
+  };
+
+  const skillCategories: Record<string, number> = {};
+  const skillPt = m.fmt.skillStyle.smallText ? m.smallPt : m.basePt;
+  const skillIndentPt = m.fmt.skillStyle.layout === "itemize-bullets" ? m.indentPt : 0;
+  const skillAvailWidth = m.contentWidth - skillIndentPt;
+  for (const cat of resume.skills || []) {
+    if (!cat.name && cat.skills.length === 0) {
+      skillCategories[cat.id] = 0;
+      continue;
+    }
+    const skillNames = cat.skills.map((s) => s.name).filter(Boolean).join(", ");
+    const spans: SimpleSpan[] = [
+      {
+        text: m.fmt.skillStyle.colonInsideBold ? `${cat.name}: ` : cat.name,
+        font: "bold",
+      },
+      ...(!m.fmt.skillStyle.colonInsideBold ? [{ text: ": ", font: "regular" as const }] : []),
+      { text: skillNames, font: "regular" },
+    ];
+    const wrapped = countWrappedLines(spans, skillPt, skillAvailWidth);
+    skillCategories[cat.id] = wrapped;
+  }
+
+  const experienceJobs: Record<string, number> = {};
+  const row1Pt = m.basePt;
+  const row2Pt = m.fmt.entryStyle.line2Bold ? m.basePt : m.smallPt;
+  (resume.experience || []).forEach((job, idx) => {
+    const gap = idx > 0 ? m.fmt.entryStyle.entrySpacingPt : 0;
+    const h = gap + row1Pt * m.lineFactor + row2Pt * 1.15 + measureBulletsBlockHeightPt(job.bullets, m);
+    experienceJobs[job.id] = toLines(h);
+  });
+
+  const projects: Record<string, number> = {};
+  (resume.projects || []).forEach((proj, idx) => {
+    const fp = measureProjectCaseFootprint(proj.bullets, fmt, { isFirstProject: idx === 0 });
+    projects[proj.id] = fp.lineEquivalents;
+  });
+
+  const awards: Record<string, number> = {};
+  const awardPt = m.fmt.bulletStyle.smallText ? m.smallPt : m.basePt;
+  for (const award of resume.awards ?? []) {
+    let h = awardPt * m.lineFactor + m.fmt.bulletStyle.itemSepPt;
+    if (award.description) {
+      const descLines = countWrappedLines(
+        [{ text: award.description, font: "regular" }],
+        awardPt,
+        m.bulletAvailWidth
+      );
+      h += descLines * (awardPt * m.lineFactor);
+    }
+    awards[award.id] = toLines(h);
+  }
+
+  const totalPt =
+    measureSectionHeightPt(resume, "contact", m) +
+    measureSectionHeightPt(resume, "education", m) +
+    measureSectionHeightPt(resume, "skills", m) +
+    measureSectionHeightPt(resume, "experience", m) +
+    measureSectionHeightPt(resume, "projects", m) +
+    measureSectionHeightPt(resume, "awards", m);
+
+  return {
+    totalLines: toLines(totalPt),
+    pageCapacityLines: toLines(m.availableHeightPt),
+    sections,
+    skillCategories,
+    experienceJobs,
+    projects,
+    awards,
   };
 }
 
