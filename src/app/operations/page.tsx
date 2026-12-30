@@ -233,6 +233,11 @@ export default function OperationsPage() {
     }
   }, [user, resumeReady, projectBankLoaded, projectBankEnabled, projectBank, masterResumes, selectedResumeId]);
 
+  const combinedProjectBank = React.useMemo(
+    () => buildCombinedProjectBankFromResumes(projectBank, masterResumes),
+    [projectBank, masterResumes]
+  );
+
   if (loading || !user || !resumeReady) {
     return (
       <div className="flex-1 flex items-center justify-center py-20 text-xs text-neutral-400 font-mono">
@@ -258,11 +263,6 @@ export default function OperationsPage() {
   };
 
   const hasValidResume = Boolean(resume && !isEmptyResume(resume));
-
-  const combinedProjectBank = React.useMemo(
-    () => buildCombinedProjectBankFromResumes(projectBank, masterResumes),
-    [projectBank, masterResumes]
-  );
 
   const executeAnalysisAndLarp = (
     targetJd: string,
@@ -356,7 +356,7 @@ export default function OperationsPage() {
             const asyncEvalResume = {
               ...currentResume,
               projects: materializeProjectSelection(
-                projectBank,
+                combinedProjectBank,
                 asyncRun.projectRecommendation.recommendedEntries
               ),
             };

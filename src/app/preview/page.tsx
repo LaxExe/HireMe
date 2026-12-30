@@ -378,6 +378,11 @@ export default function PreviewPage() {
     );
   }, [activeItem, collapsedMalleableIds]);
 
+  const quickUsePdfs = useMemo(
+    () => preloadedTemplates.filter((t) => t.fileType === "pdf" && Boolean(t.pdfDataUrl)),
+    [preloadedTemplates]
+  );
+
   if (loading || !user) {
     return (
       <div className="flex-1 flex items-center justify-center py-20 text-xs text-neutral-400 font-mono">
@@ -1159,11 +1164,6 @@ export default function PreviewPage() {
     }
     setCustomSkillInput("");
   };
-
-  const quickUsePdfs = useMemo(
-    () => preloadedTemplates.filter((t) => t.fileType === "pdf" && Boolean(t.pdfDataUrl)),
-    [preloadedTemplates]
-  );
 
   const getSelectedPreloadedForSlot = (slotId: string): PreloadedResumeTemplate | null => {
     const tplId = selectedPreloadedBySlot[slotId];
