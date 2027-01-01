@@ -1,16 +1,5 @@
 import { rtdb, isFirebaseConfigured } from "./firebase";
-import { ref, push, set, update } from "firebase/database";
-
-export interface PendingAppliedJob {
-  type: "appliedJob";
-  jobTitle: string;
-  jobUrl: string;
-  status: "queued" | "applied";
-  timestamp: string;
-  userEmail?: string;
-  userId?: string;
-  jobDescription?: string;
-}
+import { ref, set, update } from "firebase/database";
 
 export interface PendingCandidate {
   type: "candidate";
@@ -75,7 +64,6 @@ export interface PendingProjectBankMode {
 }
 
 export type PendingSyncItem =
-  | PendingAppliedJob
   | PendingCandidate
   | PendingRole
   | PendingAgentsQueue
@@ -137,19 +125,7 @@ export async function flushOfflineQueue(): Promise<void> {
 
   for (const item of queue) {
     try {
-      if (item.type === "appliedJob") {
-        const jobRef = push(ref(rtdb, "appliedJobs"));
-        const payload: Record<string, unknown> = {
-          jobTitle: item.jobTitle,
-          jobUrl: item.jobUrl,
-          status: item.status,
-          timestamp: item.timestamp,
-        };
-        if (item.userEmail) payload.userEmail = item.userEmail;
-        if (item.userId) payload.userId = item.userId;
-        if (item.jobDescription) payload.jobDescription = item.jobDescription;
-        await set(jobRef, payload);
-      } else if (item.type === "candidate") {
+      if (item.type === "candidate") {
         await set(ref(rtdb, `candidates/${item.candidate.id}`), item.candidate);
       } else if (item.type === "role") {
         await set(ref(rtdb, `roles/${item.role.id}`), item.role);
