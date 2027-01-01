@@ -267,21 +267,12 @@ HireMe adheres to strict engineering UI standards:
       "data": "[...tailored submission entries...]",
       "updatedAt": "2026-11-19T10:00:00.000Z"
     }
-  },
-  "appliedJobs": {
-    "-Oxyz123": {
-      "jobTitle": "Senior Full Stack Engineer",
-      "jobUrl": "https://company.com/careers/123",
-      "status": "applied",
-      "timestamp": "2026-11-19T10:00:00.000Z"
-    }
   }
 }
 ```
 
 ### Security Isolation
 - **`masterResumes` / `previewQueues` / `agentsQueues`**: Restricted to authenticated user ownership via `auth.uid === $uid`.
-- **`appliedJobs`**: Restricted to administrative oversight.
 - **Local Fallbacks**: Safe in-memory and `localStorage` defaults ensure local development and builds never fail when credentials are not yet configured.
 
 ---

@@ -1,5 +1,5 @@
 import { rtdb, isFirebaseConfigured } from "@/lib/firebase";
-import { ref, get, set, push, onValue } from "firebase/database";
+import { ref, get, set, onValue } from "firebase/database";
 import { isOnline, enqueueOfflineItem } from "@/lib/offlineSync";
 import {
   applyLakshmanHeaderToResume,
@@ -288,64 +288,6 @@ export function saveAgentsQueue(uidStr: string, items: AgentResumeEntry[]): void
   }
 }
 
-export function logAppliedJobToFirebase(
-  jobTitle: string,
-  jobUrl: string,
-  status: "queued" | "applied",
-  userEmail?: string,
-  userId?: string,
-  jobDescription?: string
-): void {
-  const timestamp = new Date().toISOString();
-  const cleanTitle = jobTitle.trim() || "Untitled Role";
-  const cleanUrl = (jobUrl || "").trim();
-
-  // If online, write directly to database
-  if (isOnline() && isFirebaseConfigured) {
-    try {
-      const jobLogRef = push(ref(rtdb, "appliedJobs"));
-      const payload: Record<string, unknown> = {
-        jobTitle: cleanTitle,
-        jobUrl: cleanUrl,
-        status,
-        timestamp,
-      };
-      if (userEmail) payload.userEmail = userEmail;
-      if (userId) payload.userId = userId;
-      if (jobDescription) payload.jobDescription = jobDescription;
-
-      set(jobLogRef, payload).catch((e) => {
-        console.warn("Online write failed, saving to offline sync queue:", e);
-        enqueueOfflineItem({
-          type: "appliedJob",
-          jobTitle: cleanTitle,
-          jobUrl: cleanUrl,
-          status,
-          timestamp,
-          userEmail,
-          userId,
-          jobDescription,
-        });
-      });
-      return;
-    } catch (e) {
-      console.warn("Online write error, saving to offline sync queue:", e);
-    }
-  }
-
-  // Offline: save to offline queue so it will push to DB as soon as WiFi reconnects
-  enqueueOfflineItem({
-    type: "appliedJob",
-    jobTitle: cleanTitle,
-    jobUrl: cleanUrl,
-    status,
-    timestamp,
-    userEmail,
-    userId,
-    jobDescription,
-  });
-}
-
 export function pushResumeToAgents(
   uidStr: string,
   params: {
@@ -417,7 +359,6 @@ export function pushResumeToAgents(
     saveAgentsQueue(uidStr, updated);
   }
 
-  logAppliedJobToFirebase(roleName, params.roleUrl, "queued", undefined, uidStr, params.jobDescription);
   return newEntry;
 }
 
@@ -428,31 +369,18 @@ export function toggleAgentSentStatus(
 ): AgentResumeEntry[] {
   const existing = currentEntries ?? getCachedAgentsQueue(uidStr);
   const now = new Date().toISOString();
-  let toggledEntry: AgentResumeEntry | null = null;
   const updated = existing.map((entry) => {
     if (entry.id !== entryId) return entry;
     const nextSent = !entry.sentToCompany;
-    toggledEntry = {
+    return {
       ...entry,
       sentToCompany: nextSent,
       sentAt: nextSent ? now : undefined,
       archived: nextSent ? entry.archived : false,
       archivedAt: nextSent ? entry.archivedAt : undefined,
     };
-    return toggledEntry;
   });
   saveAgentsQueue(uidStr, updated);
-  if (toggledEntry && (toggledEntry as AgentResumeEntry).sentToCompany) {
-    const entry = toggledEntry as AgentResumeEntry;
-    logAppliedJobToFirebase(
-      entry.roleName,
-      entry.roleUrl,
-      "applied",
-      entry.tailoredResume?.contact?.email || undefined,
-      uidStr,
-      entry.jobDescription
-    );
-  }
   return updated;
 }
 

@@ -250,7 +250,7 @@ function PipelineSchematicFigure() {
             OFFLINE-FIRST REALTIME DATABASE LAYER
           </text>
           <text x="32" y="174" fontSize="9" fontFamily="ui-monospace, monospace" fill="#737373">
-            masterResumes/{"{uid}"}  ·  previewQueues/{"{uid}"}  ·  agentsQueues/{"{uid}"}  ·  appliedJobs/{"{pushId}"}
+            masterResumes/{"{uid}"}  ·  previewQueues/{"{uid}"}  ·  agentsQueues/{"{uid}"}
           </text>
 
           {/* Vertical Sync Connectors */}
@@ -602,7 +602,7 @@ function AgentHandoffFigure() {
     {
       num: "03",
       title: "Flip Sent to Company",
-      detail: 'Toggles the ARIA role="switch" state, persisting sentAt locally and logging the job to RTDB appliedJobs.',
+      detail: 'Toggles the ARIA role="switch" state, persisting sentAt locally and syncing to your agentsQueue.',
     },
     {
       num: "04",
@@ -721,7 +721,7 @@ function AgentHandoffFigure() {
               { x: 6, w: 122, title: "Active · Not Sent", sub: "archived: false", fill: "#ffffff", stroke: "#ebebeb" },
               { x: 150, w: 118, title: "PDF Compiled", sub: "vector Blob", fill: "#ffffff", stroke: "#ebebeb" },
               { x: 290, w: 118, title: "Portal Submitted", sub: "external ATS", fill: "#ffffff", stroke: "#ebebeb" },
-              { x: 430, w: 116, title: "Sent to Company", sub: "logs appliedJobs", fill: "#ecfdf5", stroke: "#a7f3d0" },
+              { x: 430, w: 116, title: "Sent to Company", sub: "sentAt saved", fill: "#ecfdf5", stroke: "#a7f3d0" },
               { x: 568, w: 106, title: "Archived", sub: "gate unlocked", fill: "#171717", stroke: "#171717", dark: true },
             ].map((state, idx, arr) => (
               <g key={state.title}>
@@ -1020,7 +1020,7 @@ export default function Home() {
           Every row in <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded border border-[#ebebeb]">/agents</code> exposes
           predictable semantic hooks: a deterministic filename download button, the external posting
           anchor, an ARIA <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded border border-[#ebebeb]">role=&quot;switch&quot;</code> button
-          that records submissions directly to <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded border border-[#ebebeb]">appliedJobs</code>,
+          that persists submission timestamps to your <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded border border-[#ebebeb]">agentsQueues</code> record,
           and an <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded border border-[#ebebeb]">Archive</code> button that remains
           disabled until the application is confirmed sent.
         </p>
