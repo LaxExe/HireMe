@@ -12,13 +12,21 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   title: "HireMe",
-  description: "Minimalist talent discovery and recruitment platform",
+  description:
+    "AI-powered resume ATS alignment, one-page PDF tailoring, and application queue workspace.",
   applicationName: "HireMe",
-  keywords: ["resume alignment", "recruitment", "talent discovery", "LaTeX resume"],
+  keywords: [
+    "AI resume ATS alignment",
+    "ATS resume tailor",
+    "resume optimization",
+    "LaTeX resume PDF",
+    "HireMe",
+  ],
   manifest: "/manifest.webmanifest",
   openGraph: {
     title: "HireMe",
-    description: "Minimalist talent discovery and recruitment platform",
+    description:
+      "AI-powered resume ATS alignment, one-page PDF tailoring, and application queue workspace.",
     type: "website",
     siteName: "HireMe",
   },
